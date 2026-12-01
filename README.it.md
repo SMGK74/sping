@@ -1,3 +1,5 @@
+![Sping](assets/banner.png)
+
 *[🇬🇧 English version](README.md) | 🇮🇹 Italiano*
 
 [![PSScriptAnalyzer](https://github.com/SMGK74/sping/actions/workflows/psscriptanalyzer.yml/badge.svg)](https://github.com/SMGK74/sping/actions/workflows/psscriptanalyzer.yml)
