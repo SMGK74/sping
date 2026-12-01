@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.23.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.24.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -66,7 +66,8 @@
     startup (no extra Clear-Host, no buffer resize). Redraws are debounced to ResumeThreshold *
     IntervalMillis to avoid flicker on flapping networks. Cycle live with the F key during
     monitoring (All -> UpOnly -> DownOnly -> All), which also restores each host's original
-    position when returning to All. Not available in -Summary mode.
+    position when returning to All. Also works in -Summary mode: the grid is rebuilt to show
+    only the matching hosts, with the same debounce to avoid flicker on flapping networks.
 
 .PARAMETER MacMonitor
     Reads each host's MAC address from Windows' own neighbor table (Get-NetNeighbor, requires the
@@ -172,10 +173,10 @@
 .PARAMETER ShowSettings
     Show current default settings and exit.
 
-.PARAMETER ShowLists
+.PARAMETER ListShow
     Show all saved host lists and exit.
 
-.PARAMETER SaveList
+.PARAMETER ListSave
     Save the host source under -ListName for future reuse, then exit. Host source is either
     -ComputerName or -ImportFile (exactly one - using both is an error). With -ImportFile, if the
     CSV has a ListName column, -ListName must be omitted: every distinct value in that column
@@ -183,19 +184,19 @@
     the CSV's own optional Comment column (first non-empty value per list wins). Without a
     ListName column, -ListName is required and the CSV's Host column becomes that one list.
 
-.PARAMETER RemoveList
+.PARAMETER ListRemove
     Delete the host list named by -ListName, then exit.
 
 .PARAMETER ImportFile
-    Only relevant with -SaveList. Path to a CSV file to read hosts from instead of -ComputerName.
+    Only relevant with -ListSave. Path to a CSV file to read hosts from instead of -ComputerName.
     Delimiter (comma or semicolon) is auto-detected. Required column: Host (one entry per row -
     IP, hostname, range, or CIDR, same syntax as -ComputerName). Optional columns: ListName (for
-    bulk import of several lists from one file - see -SaveList) and Comment (per-list
+    bulk import of several lists from one file - see -ListSave) and Comment (per-list
     description, only meaningful alongside ListName). Extra columns are ignored.
 
 .PARAMETER ListComment
-    Only relevant with -SaveList (and only when not bulk-importing several lists from one CSV -
-    see -ImportFile). Free-text description saved alongside the list, shown by -ShowLists. If
+    Only relevant with -ListSave (and only when not bulk-importing several lists from one CSV -
+    see -ImportFile). Free-text description saved alongside the list, shown by -ListShow. If
     omitted while updating an existing list, its current comment is kept.
 
 .PARAMETER Help
@@ -217,7 +218,7 @@
     .\Sping.ps1 -ListName Core -Domain contoso.local -Summary -Log
 
 .EXAMPLE
-    .\Sping.ps1 10.0.0.1 10.0.0.2 -ListName Core -SaveList
+    .\Sping.ps1 10.0.0.1 10.0.0.2 -ListName Core -ListSave
 
 .EXAMPLE
     .\Sping.ps1 www.contoso.local -Protocol Https -CertIgnoreErrors
@@ -235,10 +236,10 @@
     .\Sping.ps1 -ListName Core -Log -LogRetentionDays 30 -SaveAsDefault
 
 .EXAMPLE
-    .\Sping.ps1 -ListName "Sedi Nord" -ImportFile .\sedi_nord.csv -ListComment "Router sedi Nord Italia" -SaveList
+    .\Sping.ps1 -ListName "Sedi Nord" -ImportFile .\sedi_nord.csv -ListComment "Router sedi Nord Italia" -ListSave
 
 .EXAMPLE
-    .\Sping.ps1 -ImportFile .\tutte_le_sedi.csv -SaveList
+    .\Sping.ps1 -ImportFile .\tutte_le_sedi.csv -ListSave
 
 .EXAMPLE
     .\Sping.ps1 -ShowSettings -Language it
@@ -250,7 +251,7 @@
     Tested on Windows 10/11 and Windows Server 2016+.
 
     Run with -ShowSettings to see the current saved defaults and where they're stored, or
-    -ShowLists to see saved host lists. See CHANGELOG.md in the repository for the full version
+    -ListShow to see saved host lists. See CHANGELOG.md in the repository for the full version
     history, and README.md for a fuller usage guide with more examples.
 
 .LINK
@@ -264,9 +265,11 @@ param(
 
     [string]$ListName,
     [string]$Domain = '',
+    [ValidateRange(1, [int]::MaxValue)]
     [int]$Count,
     [ValidateSet('Icmp', 'Http', 'Https', 'Tcp')]
     [string]$Protocol,
+    [ValidateRange(1, 65535)]
     [int]$Port,
     [int]$MaxRangeHosts,
     [switch]$TraceOnFailure,
@@ -280,12 +283,17 @@ param(
     [switch]$MacMonitor,
     [int]$MacHistoryDepth,
     [switch]$CertIgnoreErrors,
+    [ValidateRange(0, 3650)]
     [int]$CertWarningDays,
     [switch]$DisableAlerts,
     [string]$Language,
+    [ValidateRange(1, 255)]
     [int]$TimeToLive,
+    [ValidateRange(1, 600000)]
     [int]$TimeoutMillis,
+    [ValidateRange(1, 3600000)]
     [int]$IntervalMillis,
+    [ValidateRange(1, 1000)]
     [int]$ResumeThreshold,
     [switch]$Summary,
     [string]$SoundFile,
@@ -296,9 +304,9 @@ param(
     [int]$LogRetentionDays,
     [switch]$SaveAsDefault,
     [switch]$ShowSettings,
-    [switch]$ShowLists,
-    [switch]$SaveList,
-    [switch]$RemoveList,
+    [switch]$ListShow,
+    [switch]$ListSave,
+    [switch]$ListRemove,
     [string]$ImportFile,
     [string]$ListComment,
     [switch]$Help
@@ -311,7 +319,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.23.0'
+$script:ScriptVersion = '2.24.0'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -390,7 +398,12 @@ function Get-SpingConfig {
 
 function Save-SpingConfig {
     param($Config)
-    $Config | ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
+    # Scrittura atomica: si scrive prima su un file temporaneo e poi lo si rinomina sopra quello definitivo
+    # con Move-Item -Force (operazione atomica sullo stesso volume). Cosi' un crash o un kill del processo
+    # proprio a meta' salvataggio non puo' mai lasciare settings.json troncato o corrotto.
+    $tempFile = "$ConfigFile.tmp"
+    $Config | ConvertTo-Json | Set-Content -Path $tempFile -Encoding UTF8
+    Move-Item -Path $tempFile -Destination $ConfigFile -Force
 }
 
 function Get-SpingLists {
@@ -410,7 +423,10 @@ function Get-SpingLists {
 
 function Save-SpingLists {
     param($Lists)
-    $Lists | ConvertTo-Json | Set-Content -Path $ListsFile -Encoding UTF8
+    # Stessa scrittura atomica di Save-SpingConfig (vedi commento li'): mai un lists.json corrotto a meta' salvataggio.
+    $tempFile = "$ListsFile.tmp"
+    $Lists | ConvertTo-Json | Set-Content -Path $tempFile -Encoding UTF8
+    Move-Item -Path $tempFile -Destination $ListsFile -Force
 }
 
 function Get-SpingListHosts {
@@ -445,14 +461,14 @@ $script:BuiltInStrings = @{
         ListNotExist          = "List '{0}' does not exist."
         ListNotExistIgnored   = "List '{0}' does not exist, it will be ignored."
         ImportFileConflictComputerName = "-ImportFile and -ComputerName can't be used together - the hosts would come from two different places."
-        ImportFileNeedsSaveList = "-ImportFile is only meaningful together with -SaveList."
+        ImportFileNeedsListSave = "-ImportFile is only meaningful together with -ListSave."
         ImportFileConflictListName = "This CSV has a ListName column (bulk import): omit -ListName, it's read from the file for each list."
         ImportFileNotFound    = "File not found: {0}"
         ImportFileReadError   = "Could not read '{0}': {1}"
         ImportFileNoHosts     = "No usable rows found in '{0}' (missing or empty Host column?)."
         ListsImported         = "{0} list(s) imported from {1}."
         SettingsSaved         = "Settings saved as default."
-        NoHostsError           = "No hosts to ping. Specify -ComputerName and/or -ListName. Use -ShowLists to see saved lists."
+        NoHostsError           = "No hosts to ping. Specify -ComputerName and/or -ListName. Use -ListShow to see saved lists."
         HttpIntervalWarning   = "With -Protocol {0} the minimum interval is {1}ms to avoid overloading the monitored hosts (requested: {2}ms)."
         AlertsOn              = "Alerts: ON"
         AlertsOff             = "Alerts: OFF"
@@ -503,6 +519,7 @@ $script:BuiltInStrings = @{
         PathOfferPrompt       = "Add {0} to your PATH so you can run 'sping' from any folder? (Y/N)"
         PathOfferDone         = "Added to PATH. Open a new PowerShell window for it to take effect."
         PathOfferFailed       = "Could not update PATH: {0}"
+        PathTraceProgress     = "Path trace {0}: hop {1}/{2} -> {3}"
         PathTraceNextIn       = "Next path trace: {0} in {1} min"
         FilterLabel           = "Filter"
         FilterAll             = "All"
@@ -517,6 +534,9 @@ $script:BuiltInStrings = @{
         TcpPortRequired       = "-Port is required with -Protocol Tcp."
         ColJitter             = "JITTER(ms)"
         ColCertExp            = "CERT(d)"
+        IpNotResolved         = "Not resolved"
+        DnsNotResolvedStatus  = "DNS not resolved (failed attempts: {0})"
+        TotalHostsWarning     = "Across all the combined ranges/lists you're about to monitor {0} hosts in total (the per-range safety cap is {1} - this total comes from adding up several entries). Make sure this is intentional before proceeding."
     }
     it = @{
         CurrentSettingsHeader = "Impostazioni correnti ({0}):"
@@ -530,14 +550,14 @@ $script:BuiltInStrings = @{
         ListNotExist          = "La lista '{0}' non esiste."
         ListNotExistIgnored   = "La lista '{0}' non esiste, verra' ignorata."
         ImportFileConflictComputerName = "-ImportFile e -ComputerName non si possono usare insieme: gli host arriverebbero da due posti diversi."
-        ImportFileNeedsSaveList = "-ImportFile ha senso solo insieme a -SaveList."
+        ImportFileNeedsListSave = "-ImportFile ha senso solo insieme a -ListSave."
         ImportFileConflictListName = "Questo CSV ha una colonna ListName (import massivo): non specificare -ListName, viene letto dal file per ogni lista."
         ImportFileNotFound    = "File non trovato: {0}"
         ImportFileReadError   = "Impossibile leggere '{0}': {1}"
         ImportFileNoHosts     = "Nessuna riga utilizzabile trovata in '{0}' (colonna Host mancante o vuota?)."
         ListsImported         = "{0} liste importate da {1}."
         SettingsSaved         = "Impostazioni salvate come default."
-        NoHostsError           = "Nessun host da pingare. Specifica -ComputerName e/o -ListName. Usa -ShowLists per vedere le liste salvate."
+        NoHostsError           = "Nessun host da pingare. Specifica -ComputerName e/o -ListName. Usa -ListShow per vedere le liste salvate."
         HttpIntervalWarning   = "Con -Protocol {0} l'intervallo minimo e' {1}ms per non rischiare di sovraccaricare gli host monitorati (richiesto: {2}ms)."
         AlertsOn              = "Avvisi: ON"
         AlertsOff             = "Avvisi: OFF"
@@ -603,6 +623,9 @@ $script:BuiltInStrings = @{
         TcpPortRequired       = "-Port e' obbligatorio con -Protocol Tcp."
         ColJitter             = "JITTER(ms)"
         ColCertExp            = "CERT(gg)"
+        IpNotResolved         = "Non risolto"
+        DnsNotResolvedStatus  = "DNS non risolto (tentativi falliti: {0})"
+        TotalHostsWarning     = "Sommando tutti i range/liste indicati stai per monitorare {0} host in totale (il limite di sicurezza per singolo range e' {1} - questo totale viene dalla somma di piu' voci). Assicurati che sia voluto prima di procedere."
     }
 }
 
@@ -673,8 +696,8 @@ $script:S = Get-SpingStrings -Language $Language
 
 #region Handlers for the "utility" parameter sets ----------------------------
 
-if ($ImportFile -and -not $SaveList) {
-    throw $S.ImportFileNeedsSaveList
+if ($ImportFile -and -not $ListSave) {
+    throw $S.ImportFileNeedsListSave
 }
 
 if ($ShowSettings) {
@@ -683,7 +706,7 @@ if ($ShowSettings) {
     return
 }
 
-if ($ShowLists) {
+if ($ListShow) {
     $lists = Get-SpingLists
     $names = $lists.PSObject.Properties.Name
     if (-not $names) {
@@ -701,7 +724,7 @@ if ($ShowLists) {
     return
 }
 
-if ($SaveList) {
+if ($ListSave) {
     if ($ImportFile -and $ComputerName -and $ComputerName.Count -gt 0) {
         throw $S.ImportFileConflictComputerName
     }
@@ -783,7 +806,7 @@ if ($SaveList) {
     return
 }
 
-if ($RemoveList) {
+if ($ListRemove) {
     if (-not $ListName) {
         throw $S.SpecifyListNameRemove
     }
@@ -857,7 +880,17 @@ function Expand-SpingTarget {
         $baseIp = $Matches[1]
         $maskVal = ConvertTo-SpingUInt32Ip -IpString $Matches[2]
         $prefix = 0
-        $bit = [uint32]0x80000000
+        # BUG REALE TROVATO DAI TEST PESTER: "[uint32]0x80000000" sembra innocuo ma fallisce silenziosamente.
+        # PowerShell analizza il letterale esadecimale 0x80000000 come Int32 PRIMA del cast (bit di segno
+        # attivo = -2147483648 con la semantica Int32), e il cast esplicito a [uint32] controlla il VALORE
+        # (non il semplice pattern di bit) quindi fallisce con "Cannot convert value -2147483648 to type
+        # System.UInt32". Essendo un errore non bloccante (nessun $ErrorActionPreference='Stop' impostato),
+        # l'assegnazione falliva in silenzio, $bit restava $null, il ciclo non girava mai e $prefix restava
+        # sempre 0 - rompendo di fatto OGNI subnet mask passata con la sintassi "/255.255.254.0" (veniva
+        # sempre rifiutata come "bit non contigui", anche se perfettamente valida). "[uint32]1 -shl 31" ottiene
+        # lo stesso valore (2147483648) con aritmetica gia' a 32 bit senza segno, senza passare da un letterale
+        # con segno.
+        $bit = [uint32]1 -shl 31
         while ($bit -ne 0 -and ($maskVal -band $bit) -ne 0) { $prefix++; $bit = $bit -shr 1 }
         $expectedMask = if ($prefix -eq 0) { [uint32]0 } else { [uint32]::MaxValue -shl (32 - $prefix) }
         if ($maskVal -ne $expectedMask) { throw "La subnet mask in '$Target' non e' valida (i bit non sono contigui)." }
@@ -995,7 +1028,15 @@ if ($targets.Count -eq 0) {
     return
 }
 
-$domainSuffix = if ($Domain) { if ($Domain.StartsWith('.')) { $Domain } else { ".$Domain" } } else { '' }
+# -MaxRangeHosts protegge gia' OGNI singolo range/CIDR, ma sommando piu' voci (es. piu' range piccoli, o
+# una lista salvata che li combina) il totale puo' comunque superare quella soglia senza che nessun singolo
+# controllo lo intercetti. Solo un avviso (non un blocco): a differenza di un singolo range enorme, qui
+# l'utente ha elencato ogni voce esplicitamente, quindi e' piu' probabile che sia intenzionale.
+if ($targets.Count -gt $MaxRangeHosts) {
+    Write-Warning ($S.TotalHostsWarning -f $targets.Count, $MaxRangeHosts)
+}
+
+$domainSuffix =if ($Domain) { if ($Domain.StartsWith('.')) { $Domain } else { ".$Domain" } } else { '' }
 
 # Logging is OFF by default. -Log turns it on with the default path, -LogFile turns it on with a custom path.
 # Il percorso predefinito viene comunque calcolato anche se il logging parte disattivato, cosi' e' gia'
@@ -1041,23 +1082,25 @@ public static class SpingCertBypass
     $script:HttpClient.Timeout = [TimeSpan]::FromMilliseconds($TimeoutMillis)
 }
 
-function Get-SpingMacAddress {
-    param([string]$IPAddress)
+function Get-SpingNeighborTable {
     # Legge la tabella di vicinato che Windows ha gia' popolato correttamente (passando dall'interfaccia
     # giusta) grazie al ping in corso verso questo stesso host - invece di forzare una nuova risoluzione ARP
     # per conto nostro (SendARP), che su un PC con piu' adattatori di rete (es. VMware, VPN) puo' scegliere
     # l'interfaccia sbagliata e restituire il MAC di un dispositivo completamente diverso.
+    # UNA sola chiamata Get-NetNeighbor (senza filtro -IPAddress) per ciclo, indicizzata qui in una hashtable:
+    # con molti host monitorati, N chiamate separate -IPAddress (una query CIM ciascuna) erano l'operazione
+    # piu' costosa dell'intero ciclo quando -MacMonitor era attivo.
+    $table = @{}
     try {
-        $neighbor = Get-NetNeighbor -IPAddress $IPAddress -ErrorAction Stop |
-            Where-Object { $_.State -notin @('Unreachable', 'Incomplete') } |
-            Select-Object -First 1
-        if ($neighbor -and $neighbor.LinkLayerAddress -and $neighbor.LinkLayerAddress -ne '00-00-00-00-00-00') {
-            return ($neighbor.LinkLayerAddress -replace '-', ':').ToUpper()
+        $neighbors = Get-NetNeighbor -ErrorAction Stop | Where-Object { $_.State -notin @('Unreachable', 'Incomplete') }
+        foreach ($n in $neighbors) {
+            if (-not $n.LinkLayerAddress -or $n.LinkLayerAddress -eq '00-00-00-00-00-00') { continue }
+            if (-not $table.ContainsKey($n.IPAddress)) {
+                $table[$n.IPAddress] = ($n.LinkLayerAddress -replace '-', ':').ToUpper()
+            }
         }
-        return $null
-    } catch {
-        return $null
-    }
+    } catch { }
+    return $table
 }
 
 #endregion
@@ -1116,6 +1159,9 @@ function Start-IcmpCycle {
                 if ($addresses -and $addresses.Count -gt 0) { $state.ResolvedIp = $addresses[0].ToString() }
             } catch { }
         }
+        # Contatore di cicli consecutivi con DNS non risolto, usato per dare un dettaglio in piu' nella
+        # colonna STATO (es. "tentativi falliti: 12") invece del solo indicatore statico "N/D".
+        if ($state.ResolvedIp -eq 'N/D') { $state.DnsFailCount++ } else { $state.DnsFailCount = 0 }
     }
 
     foreach ($state in $HostStates) {
@@ -1179,6 +1225,9 @@ function Start-HttpCycle {
                 if ($addresses -and $addresses.Count -gt 0) { $state.ResolvedIp = $addresses[0].ToString() }
             } catch { }
         }
+        # Contatore di cicli consecutivi con DNS non risolto, usato per dare un dettaglio in piu' nella
+        # colonna STATO (es. "tentativi falliti: 12") invece del solo indicatore statico "N/D".
+        if ($state.ResolvedIp -eq 'N/D') { $state.DnsFailCount++ } else { $state.DnsFailCount = 0 }
     }
 
     foreach ($state in $HostStates) {
@@ -1251,6 +1300,9 @@ function Start-TcpCycle {
                 if ($addresses -and $addresses.Count -gt 0) { $state.ResolvedIp = $addresses[0].ToString() }
             } catch { }
         }
+        # Contatore di cicli consecutivi con DNS non risolto, usato per dare un dettaglio in piu' nella
+        # colonna STATO (es. "tentativi falliti: 12") invece del solo indicatore statico "N/D".
+        if ($state.ResolvedIp -eq 'N/D') { $state.DnsFailCount++ } else { $state.DnsFailCount = 0 }
     }
 
     foreach ($state in $HostStates) {
@@ -1564,6 +1616,23 @@ if (-not $cfg.PathOfferShown -and $PSCommandPath) {
 
 #region State & dashboard setup -------------------------------------------------
 
+function Get-SpingDisplayIp {
+    param($State)
+    # 'N/D' e' il sentinel interno usato in tutta la logica (colore, filtro MAC, ecc.): qui si traduce
+    # solo per la VISUALIZZAZIONE, cosi' il resto del codice continua a confrontare con 'N/D' senza modifiche.
+    if ($State.ResolvedIp -eq 'N/D') { return $script:S.IpNotResolved }
+    return $State.ResolvedIp
+}
+
+function Get-SpingDisplayStatus {
+    param($State)
+    # Quando il DNS non risolve, lo StatusText del motore di ping e' spesso un messaggio tecnico grezzo
+    # (es. "No such host is known", non localizzato) che confonde piu' che aiutare: lo sostituiamo con un
+    # messaggio coerente con la colonna IP, arricchito dal numero di tentativi falliti consecutivi.
+    if ($State.ResolvedIp -eq 'N/D') { return ($script:S.DnsNotResolvedStatus -f $State.DnsFailCount) }
+    return $State.StatusText
+}
+
 $hostStates = foreach ($h in $targets) {
     [pscustomobject]@{
         Host             = "$h$domainSuffix"
@@ -1602,6 +1671,7 @@ $hostStates = foreach ($h in $targets) {
         PreviousMacAddress = $null
         MacChangedThisCycle = $false
         MacHistory = $null
+        DnsFailCount = 0
     }
 }
 
@@ -1610,11 +1680,28 @@ if ($MacMonitor) {
 }
 
 # Risoluzione IP iniziale (best-effort), cosi' la colonna IP e' gia' popolata prima del primo ciclo.
+# In PARALLELO con un timeout limitato, non piu' un host alla volta in sequenza: con molti host FQDN,
+# specialmente quelli che non risolvono affatto, GetHostAddresses() sincrono aspettava per conto proprio
+# tutti i retry/timeout del resolver di sistema (anche svariati secondi) per OGNI host, uno dopo l'altro -
+# la causa esatta di un avvio molto lento con liste di host FQDN numerose. Stesso schema asincrono gia'
+# usato a ogni ciclo di ping piu' sotto (DnsTask + Task.WhenAll), qui eseguito una volta sola all'avvio.
+$initialDnsTimeoutMs = [Math]::Max($TimeoutMillis, 2000)
 foreach ($state in $hostStates) {
-    try {
-        $addr = [System.Net.Dns]::GetHostAddresses($state.Host) | Select-Object -First 1
-        if ($addr) { $state.ResolvedIp = $addr.ToString() }
-    } catch { }
+    try { $state.DnsTask = [System.Net.Dns]::GetHostAddressesAsync($state.Host) } catch { $state.DnsTask = $null }
+}
+$initialDnsTasks = @($hostStates | Where-Object { $_.DnsTask } | ForEach-Object { $_.DnsTask })
+if ($initialDnsTasks.Count -gt 0) {
+    $initialWhenAll = [System.Threading.Tasks.Task]::WhenAll($initialDnsTasks)
+    try { $initialWhenAll.Wait($initialDnsTimeoutMs) | Out-Null } catch { }
+}
+foreach ($state in $hostStates) {
+    if ($state.DnsTask -and $state.DnsTask.IsCompleted) {
+        try {
+            $addresses = $state.DnsTask.GetAwaiter().GetResult()
+            if ($addresses -and $addresses.Count -gt 0) { $state.ResolvedIp = $addresses[0].ToString() }
+        } catch { }
+    }
+    $state.DnsTask = $null
 }
 
 if ($Protocol -eq 'Https') {
@@ -1664,6 +1751,18 @@ function Get-SpingAutoSummaryColumns {
     $cols = [Math]::Floor($winWidth / $cellW)
     if ($cols -lt 1) { $cols = 1 }
     return $cols
+}
+
+function Get-SpingFilteredHostStates {
+    # Logica di filtro condivisa fra la vista compatta della dashboard completa (Update-SpingCompactLayout)
+    # e la griglia -Summary, cosi' il tasto F si comporta allo stesso modo in entrambe le modalita' invece
+    # di essere disponibile solo nella prima. Niente "switch" annidato dentro Where-Object: ridefinirebbe
+    # silenziosamente $_ (vedi il commento gia' presente altrove nel file sullo stesso bug storico).
+    return @($hostStates | Where-Object {
+        if ($script:displayFilter -eq 'UpOnly') { $_.Success }
+        elseif ($script:displayFilter -eq 'DownOnly') { -not $_.Success }
+        else { $true }
+    })
 }
 
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
@@ -1765,7 +1864,7 @@ if (-not $Summary) {
         $state = $hostStates[$i]
         $state | Add-Member -NotePropertyName Row -NotePropertyValue ($dashboardTop + $i) -Force
         $state.OriginalRow = $dashboardTop + $i
-        $placeholderArgs = @($state.Host, $state.ResolvedIp, '-', '-', 0, 0, 0, 0, 0)
+        $placeholderArgs = @($state.Host, (Get-SpingDisplayIp $state), '-', '-', 0, 0, 0, 0, 0)
         if ($showCertColumn) { $placeholderArgs += '-' }
         $placeholderLine = $rowFormat -f $placeholderArgs
         if ($showMacColumns) {
@@ -1787,10 +1886,13 @@ if (-not $Summary) {
     $script:summaryCellWidth = $hostColWidth + 5
     $script:currentSummaryColumns = Get-SpingAutoSummaryColumns
     $hostsPerRow = $script:currentSummaryColumns
+    # Parte gia' filtrata se -DisplayFilter e' stato passato insieme a -Summary all'avvio (prima veniva
+    # ignorato in questo caso: il filtro funzionava solo nella dashboard completa, mai nella griglia).
+    $initialSummaryStates = Get-SpingFilteredHostStates
     $script:gridRows = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt $hostStates.Count; $i += $hostsPerRow) {
-        $lastIdx = [Math]::Min($i + $hostsPerRow - 1, $hostStates.Count - 1)
-        $script:gridRows.Add([PSCustomObject]@{ Hosts = $hostStates[$i..$lastIdx]; Row = 0 })
+    for ($i = 0; $i -lt $initialSummaryStates.Count; $i += $hostsPerRow) {
+        $lastIdx = [Math]::Min($i + $hostsPerRow - 1, $initialSummaryStates.Count - 1)
+        $script:gridRows.Add([PSCustomObject]@{ Hosts = $initialSummaryStates[$i..$lastIdx]; Row = 0 })
     }
     Start-Sleep -Milliseconds 30
     $script:summaryTop = [console]::CursorTop
@@ -1807,6 +1909,12 @@ $script:logSizeWarned = $false
 $script:pendingTraceStarts = New-Object System.Collections.Generic.List[string]
 $script:lastSummaryWinWidth = try { $Host.UI.RawUI.WindowSize.Width } catch { 0 }
 $script:lastSummaryResizeTime = $null
+# Tracciano l'insieme di host attualmente mostrati nella griglia -Summary quando il filtro Up/Down e'
+# attivo, per accorgersi quando cambia (un host passa da su a giu' o viceversa) e ricostruire la griglia
+# di conseguenza nel loop principale, con lo stesso debounce usato per la vista compatta della dashboard
+# completa (vedi Update-SpingCompactLayout) cosi' non sfarfalla su una rete che flappa in continuazione.
+$script:lastSummaryFilterHostNames = if ($Summary) { @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host }) } else { @() }
+$script:lastSummaryFilterRedrawTime = $null
 $script:helpLineCount = 0
 
 function Write-DashboardLine {
@@ -1839,7 +1947,7 @@ function Write-SpingHostRow {
     $lossPct = if ($State.TotalSent -gt 0) { [math]::Round(($State.TotalLost / $State.TotalSent) * 100, 1) } else { 0 }
     $rttDisplay = if ($null -ne $State.LastRtt) { $State.LastRtt } else { '-' }
     $jitterDisplay = if ($null -ne $State.Jitter) { [math]::Round($State.Jitter, 1) } else { '-' }
-    $rowArgs = @($State.Host, $State.ResolvedIp, $rttDisplay, $jitterDisplay, $State.TotalSent, $State.TotalReceived, $State.TotalLost, $lossPct, $State.TtlExpiredCount)
+    $rowArgs = @($State.Host, (Get-SpingDisplayIp $State), $rttDisplay, $jitterDisplay, $State.TotalSent, $State.TotalReceived, $State.TotalLost, $lossPct, $State.TtlExpiredCount)
     if ($showCertColumn) {
         $certDisplay = '-'
         if ($State.CertExpiry) {
@@ -1854,7 +1962,7 @@ function Write-SpingHostRow {
         # STATO va in coda, senza larghezza fissa: puo' essere lungo quanto serve (es. "DestinationHostUnreachable"
         # o con marcatori tipo "[MAC CAMBIATO]" aggiunti) senza spingere le altre colonne fuori allineamento,
         # dato che non c'e' nulla dopo - il taglio, se serve, lo fa gia' Format-DashboardRow sull'intera riga.
-        Write-DashboardLine -Row $State.Row -Text "$line  $($State.StatusText)" -Color $statusColor
+        Write-DashboardLine -Row $State.Row -Text "$line  $(Get-SpingDisplayStatus $State)" -Color $statusColor
         return
     }
     # Con le colonne MAC servono colori diversi nella stessa riga (verde per il primo indirizzo visto, rosso
@@ -1868,7 +1976,7 @@ function Write-SpingHostRow {
         if ($cellText -eq '-') { $cellColor = [console]::ForegroundColor }
         $segments.Add(@{ Text = ("{0,-$macColWidth}" -f $cellText); Color = $cellColor })
     }
-    $segments.Add(@{ Text = "  $($State.StatusText)"; Color = $statusColor })
+    $segments.Add(@{ Text = "  $(Get-SpingDisplayStatus $State)"; Color = $statusColor })
     Write-DashboardSegments -Row $State.Row -Segments $segments
 }
 
@@ -1924,7 +2032,8 @@ function Get-SpingHelpLines {
     $lines.Add($S.HelpTitle)
     $lines.Add($S.HelpQuit)
     $lines.Add($S.HelpAlerts)
-    if (-not $Summary) { $lines.Add($S.HelpFilter) }
+    # Il filtro F ora funziona anche nella griglia -Summary, quindi la riga di help va mostrata sempre.
+    $lines.Add($S.HelpFilter)
     $lines.Add($S.HelpReset)
     $lines.Add($S.HelpLog)
     $lines.Add($S.HelpTrace)
@@ -1965,10 +2074,13 @@ function Update-SpingSummaryGrid {
     }
     $script:currentSummaryColumns = Get-SpingAutoSummaryColumns
     $hostsPerRow = $script:currentSummaryColumns
+    # Usa Get-SpingFilteredHostStates (non $hostStates grezzo) cosi' la griglia rispetta il filtro Up/Down
+    # attivo anche quando viene ricostruita per un ridimensionamento della finestra, non solo al tasto F.
+    $filteredStates = Get-SpingFilteredHostStates
     $newGridRows = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt $hostStates.Count; $i += $hostsPerRow) {
-        $lastIdx = [Math]::Min($i + $hostsPerRow - 1, $hostStates.Count - 1)
-        $newGridRows.Add([PSCustomObject]@{ Hosts = $hostStates[$i..$lastIdx]; Row = 0 })
+    for ($i = 0; $i -lt $filteredStates.Count; $i += $hostsPerRow) {
+        $lastIdx = [Math]::Min($i + $hostsPerRow - 1, $filteredStates.Count - 1)
+        $newGridRows.Add([PSCustomObject]@{ Hosts = $filteredStates[$i..$lastIdx]; Row = 0 })
     }
     for ($r = 0; $r -lt $newGridRows.Count; $r++) {
         $newGridRows[$r].Row = $script:summaryTop + $r
@@ -1987,6 +2099,7 @@ function Get-StatusColor {
     if ($State.ConsecutiveFails -ge $ResumeThreshold) { return [System.ConsoleColor]::Red }
     return [System.ConsoleColor]::DarkYellow
 }
+
 
 function Write-DashboardSegments {
     param([int]$Row, [System.Collections.Generic.List[object]]$Segments)
@@ -2049,7 +2162,7 @@ function Open-SpingLogWriter {
     # poi riattivato con L nella stessa sessione, riprende sullo stesso file invece di crearne uno nuovo.
     $writer = New-Object System.IO.StreamWriter($LogFile, $true, [System.Text.Encoding]::UTF8)
     $writer.AutoFlush = $true
-    if ($fileIsNew -and $LogFormat -ne 'Json') { $writer.WriteLine('Timestamp,Cycle,Host,ResolvedIp,Status,RoundtripMs,ConsecutiveFails,TotalSent,TotalReceived,TotalLost') }
+    if ($fileIsNew -and $LogFormat -ne 'Json') { $writer.WriteLine('Timestamp,Cycle,Host,ResolvedIp,Status,RoundtripMs,ConsecutiveFails,TotalSent,TotalReceived,TotalLost,DnsFailCount') }
     return $writer
 }
 
@@ -2124,14 +2237,13 @@ try {
         }
 
         if ($MacMonitor) {
+            # Una sola query della tabella di vicinato per ciclo (vedi commento in Get-SpingNeighborTable),
+            # poi un lookup in memoria per ogni host invece di una chiamata CIM a testa.
+            $script:neighborTable = Get-SpingNeighborTable
             foreach ($state in $hostStates) {
                 $state.MacChangedThisCycle = $false
                 if ($state.ResolvedIp -and $state.ResolvedIp -ne 'N/D') {
-                    try {
-                        $state.MacAddress = Get-SpingMacAddress -IPAddress $state.ResolvedIp
-                    } catch {
-                        $state.MacAddress = $null
-                    }
+                    $state.MacAddress = if ($script:neighborTable.ContainsKey($state.ResolvedIp)) { $script:neighborTable[$state.ResolvedIp] } else { $null }
                     if ($state.MacAddress -and $null -ne $state.MacHistory -and $state.MacHistory.Count -eq 0) {
                         $state.MacHistory.Add($state.MacAddress)
                     } elseif ($state.MacAddress -and $null -ne $state.MacHistory -and $state.MacHistory.Count -gt 0 -and $state.MacHistory[$state.MacHistory.Count - 1] -ne $state.MacAddress -and $state.MacHistory.Count -lt $MacHistoryDepth) {
@@ -2222,12 +2334,15 @@ try {
                         totalReceived    = $state.TotalReceived
                         totalLost        = $state.TotalLost
                         certDaysToExpiry = $certDaysForLog
+                        dnsFailCount     = $state.DnsFailCount
                     }
                     $script:logWriter.WriteLine(($logEntry | ConvertTo-Json -Compress))
                 } else {
-                    $script:logWriter.WriteLine(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9}' -f `
+                    # DnsFailCount in coda, dopo le colonne storiche: aggiunta puramente additiva, non
+                    # cambia posizione/significato delle colonne esistenti per chi gia' le legge per indice.
+                    $script:logWriter.WriteLine(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}' -f `
                         (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $cycle, $state.Host, $state.ResolvedIp, $state.StatusText, `
-                        $(if ($null -ne $rttForLog) { $rttForLog } else { '' }), $state.ConsecutiveFails, $state.TotalSent, $state.TotalReceived, $state.TotalLost))
+                        $(if ($null -ne $rttForLog) { $rttForLog } else { '' }), $state.ConsecutiveFails, $state.TotalSent, $state.TotalReceived, $state.TotalLost, $state.DnsFailCount))
                 }
             }
 
@@ -2253,6 +2368,28 @@ try {
                     Update-SpingSummaryGrid
                     $script:lastSummaryWinWidth = $currentWinWidth
                     $script:lastSummaryResizeTime = Get-Date
+                    $script:lastSummaryFilterHostNames = @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host })
+                    $script:lastSummaryFilterRedrawTime = Get-Date
+                }
+            }
+            # Ricostruisce la griglia anche quando cambia l'insieme di host che superano il filtro Up/Down
+            # (un host passa da su a giu' o viceversa), cosi' il tasto F si comporta come nella dashboard
+            # completa anche qui. Stesso debounce (ResumeThreshold cicli) gia' usato da Update-SpingCompactLayout,
+            # per non far sfarfallare la griglia su una rete che flappa in continuazione.
+            if ($script:displayFilter -ne 'All') {
+                $currentFilteredNames = @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host })
+                $filterSetChanged = $currentFilteredNames.Count -ne $script:lastSummaryFilterHostNames.Count
+                if (-not $filterSetChanged) {
+                    for ($fi = 0; $fi -lt $currentFilteredNames.Count; $fi++) {
+                        if ($currentFilteredNames[$fi] -ne $script:lastSummaryFilterHostNames[$fi]) { $filterSetChanged = $true; break }
+                    }
+                }
+                $filterDebounceMs = [Math]::Max(1000, $ResumeThreshold * $IntervalMillis)
+                $filterDebounceElapsed = (-not $script:lastSummaryFilterRedrawTime) -or (((Get-Date) - $script:lastSummaryFilterRedrawTime).TotalMilliseconds -ge $filterDebounceMs)
+                if ($filterSetChanged -and $filterDebounceElapsed) {
+                    Update-SpingSummaryGrid
+                    $script:lastSummaryFilterHostNames = $currentFilteredNames
+                    $script:lastSummaryFilterRedrawTime = Get-Date
                 }
             }
             foreach ($gridRow in $script:gridRows) { Write-SpingSummaryGridRow -GridRow $gridRow }
@@ -2272,14 +2409,20 @@ try {
                     $alertText  = if ($script:alertsEnabled) { $script:S.AlertsOn } else { $script:S.AlertsOff }
                     Write-DashboardLine -Row $script:alertsRow -Text $alertText -Color $alertColor
                     Update-SpingWindowTitle
-                } elseif ($key.Key -eq [System.ConsoleKey]::F -and -not $Summary) {
+                } elseif ($key.Key -eq [System.ConsoleKey]::F) {
                     $script:displayFilter = switch ($script:displayFilter) {
                         'All'      { 'UpOnly' }
                         'UpOnly'   { 'DownOnly' }
                         'DownOnly' { 'All' }
                         default    { 'All' }
                     }
-                    if ($script:displayFilter -eq 'All') {
+                    if ($Summary) {
+                        # Ricostruzione immediata della griglia -Summary (non si aspetta il debounce del
+                        # controllo per-ciclo: una pressione esplicita del tasto deve rispondere subito).
+                        Update-SpingSummaryGrid
+                        $script:lastSummaryFilterHostNames = @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host })
+                        $script:lastSummaryFilterRedrawTime = Get-Date
+                    } elseif ($script:displayFilter -eq 'All') {
                         # Torna alla disposizione originale: libera tutto lo spazio riservato (potrebbe
                         # contenere righe della vista compatta) e ripristina ogni host alla sua posizione
                         # assegnata all'avvio.
@@ -2300,6 +2443,7 @@ try {
                         $rState.TotalReceived = 0
                         $rState.TotalLost = 0
                         $rState.ConsecutiveFails = 0
+                        $rState.DnsFailCount = 0
                         $rState.Jitter = $null
                         $rState.PrevRtt = $null
                         $rState.TtlExpiredCount = 0
@@ -2407,7 +2551,7 @@ finally {
     foreach ($state in $hostStates) {
         $lossPct = if ($state.TotalSent -gt 0) { [math]::Round(($state.TotalLost / $state.TotalSent) * 100, 1) } else { 0 }
         $jitterDisplay = if ($null -ne $state.Jitter) { [math]::Round($state.Jitter, 1) } else { '-' }
-        $summaryLineArgs = @($state.Host, $state.ResolvedIp, $state.TotalSent, $state.TotalReceived, $state.TotalLost, $lossPct, $state.TtlExpiredCount, $jitterDisplay)
+        $summaryLineArgs = @($state.Host, (Get-SpingDisplayIp $state), $state.TotalSent, $state.TotalReceived, $state.TotalLost, $lossPct, $state.TtlExpiredCount, $jitterDisplay)
         if ($showCertColumn) {
             $certDisplay = '-'
             if ($state.CertExpiry) {

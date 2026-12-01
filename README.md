@@ -1,6 +1,7 @@
 *🇬🇧 English | [🇮🇹 Versione italiana](README.it.md)*
 
 [![PSScriptAnalyzer](https://github.com/SMGK74/sping/actions/workflows/psscriptanalyzer.yml/badge.svg)](https://github.com/SMGK74/sping/actions/workflows/psscriptanalyzer.yml)
+[![Pester tests](https://github.com/SMGK74/sping/actions/workflows/pester.yml/badge.svg)](https://github.com/SMGK74/sping/actions/workflows/pester.yml)
 
 # Sping
 
@@ -16,6 +17,7 @@ Sping started out as `Sping.vbs`, an old VBScript tool for pinging multiple host
 
 - Windows PowerShell 5.1 or later (`#Requires -Version 5.1`)
 - No external dependencies: uses only `System.Net.NetworkInformation.Ping`, `System.Net.Dns`, `System.Media.SoundPlayer` and `System.Speech.Synthesis`, all already present in .NET Framework on Windows
+- The core ping monitoring (ICMP/HTTP/HTTPS/TCP, dashboard, logging) is plain .NET and *may* run under PowerShell 7+ (`pwsh`) on non-Windows systems, but this is untested. `-TraceOnFailure`/`-PathTrace` (`tracert.exe`), `-MacMonitor` (the `NetTCPIP` module's `Get-NetNeighbor`), and the sound/voice recovery alert (`System.Media`/`System.Speech`) are Windows-only and will simply not work elsewhere.
 
 ## Installing on a new PC
 
@@ -83,7 +85,7 @@ On first run, the script offers to add its folder to the Windows user PATH (requ
 .\Sping.ps1 -ListName Core -DisableAlerts
 
 # Save a host list for future reuse
-.\Sping.ps1 10.0.0.1 10.0.0.2 -ListName Core -SaveList
+.\Sping.ps1 10.0.0.1 10.0.0.2 -ListName Core -ListSave
 
 # View current default settings
 .\Sping.ps1 -ShowSettings
@@ -105,7 +107,7 @@ While monitoring, press `H` at any time to show/hide a panel listing every avail
 | `-PathTrace` | Periodically re-traces the route to every host (independent of the ping cycle and of `-TraceOnFailure`) with a native, non-blocking probe spread across several cycles, flagging it if the route differs from the previous trace. A dedicated dashboard row shows the trace live (host, current hop, IPs discovered so far) or a countdown to the next one. Full before/after detail is saved to a file under `SpingData\pathtraces` |
 | `-PathTraceIntervalMinutes` | Only with `-PathTrace`: minutes between the end of one completed trace and the start of the next, per host (default 15) |
 | `-PathTraceMaxHops` | Only with `-PathTrace`: maximum hops to probe before giving up on reaching the destination (default 20) |
-| `-DisplayFilter` | Which hosts to show in the dashboard: `All` (default), `UpOnly` (reachable only), `DownOnly` (unreachable only). With `UpOnly`/`DownOnly` the view is compact (no gaps), redrawn when the set changes, with a debounce equal to `ResumeThreshold` x `IntervalMillis` to avoid flicker on unstable networks. Cycle live with the `F` key during monitoring (All -> Up only -> Down only -> All). Not available in `-Summary` mode |
+| `-DisplayFilter` | Which hosts to show: `All` (default), `UpOnly` (reachable only), `DownOnly` (unreachable only). In the full dashboard the view becomes compact (no gaps) and is redrawn when the set changes; in `-Summary` the grid is rebuilt to only the matching hosts. Either way, redraws are debounced to `ResumeThreshold` x `IntervalMillis` to avoid flicker on unstable networks. Cycle live with the `F` key during monitoring (All -> Up only -> Down only -> All), in both the full dashboard and `-Summary` mode |
 | `-MacMonitor` | Reads each host's MAC address from Windows' own neighbor table (`Get-NetNeighbor`, already correctly populated by the ping itself), instead of forcing a fresh ARP resolution that on multi-adapter PCs (VMware, VPN) can pick the wrong interface. Adds MAC1..MACn columns to the dashboard: MAC1 is the first address seen (green), each later distinct one fills the next column (red), flagging a deviation (possible IP conflict, replaced device, or ARP spoofing). Only works for hosts on the same local network segment, so this is not useful for hosts reachable only over a WAN. Every change is still fully logged to a file under `SpingData\macchanges` |
 | `-MacHistoryDepth` | Only with `-MacMonitor`: how many MAC1..MACn columns to show in the dashboard, reserved once at startup (default 3), never added mid-session to avoid recomputing the layout while running |
 | `-ListName` | Name of a saved host list (can be combined with `ComputerName`) |
@@ -127,8 +129,10 @@ While monitoring, press `H` at any time to show/hide a panel listing every avail
 | `-LogFormat` | `Csv` (default) or `Json`: the latter writes one compact JSON object per line (JSON Lines/NDJSON), suitable for ingestion by SIEM/monitoring tools, with more fields than the CSV (protocol, jitter, certificate days-to-expiry) |
 | `-LogRetentionDays` | If set, deletes files older than N days at startup (not during the session) from every `SpingData` subfolder that accumulates files over time (logs, traces, pathtraces, macchanges). Disabled by default: nothing is ever deleted unless this is explicitly set. Regardless of this setting, an on-screen warning flags it if the log folder exceeds 10 MB |
 | `-SaveAsDefault` | Save this run's parameters as the new defaults. Used alone, with no host, saves and exits without starting monitoring |
-| `-ShowSettings` / `-ShowLists` | Show saved settings/lists and exit |
-| `-SaveList` / `-RemoveList` | Save or delete a host list under `-ListName` |
+| `-ShowSettings` / `-ListShow` | Show saved settings/lists (with any comment) and exit |
+| `-ListSave` / `-ListRemove` | Save or delete a host list under `-ListName`. Hosts come from `-ComputerName` or `-ImportFile` (one or the other, not both) |
+| `-ImportFile` | Only with `-ListSave`: path to a CSV to read hosts from instead of `-ComputerName`. Required column `Host` (one IP/range/CIDR per row); optional columns `ListName` (to import several lists from the same file in one pass - omit `-ListName` on the command line in that case) and `Comment` (per-list description, first non-empty value found wins). Comma or semicolon delimiter, auto-detected |
+| `-ListComment` | Only with `-ListSave` (outside bulk CSV import): free-text description saved with the list, shown by `-ListShow`. If omitted while updating an existing list, its current comment is kept |
 
 ## Configuration and portability
 
@@ -148,7 +152,7 @@ The UI starts in Italian if the system is in Italian, otherwise in English (auto
 - **Green**: ping succeeded
 - **Orange**: ping failed, below the `-ResumeThreshold` consecutive-failure threshold
 - **Red**: consecutive failures at or beyond `-ResumeThreshold`
-- **Yellow**: the FQDN doesn't resolve (takes priority over all other colors)
+- **Yellow**: the FQDN doesn't resolve (takes priority over all other colors) - the IP column shows "Not resolved" and STATUS shows "DNS not resolved (failed attempts: N)", with N counting consecutive cycles the name has failed to resolve
 
 ## Jitter and certificate expiry
 
@@ -161,9 +165,42 @@ The UI starts in Italian if the system is in Italian, otherwise in English (auto
 
 **Watch out for load-balanced networks (ECMP)**: if your network routes different packets of the same flow over slightly different paths (common with multiple WAN links in a load-balancing setup), you may see warnings even with no real issue. The feature compares the full hop list: any difference, even a single hop with the same path length, triggers the alert.
 
+## Importing lists from CSV
+
+`-ImportFile` reads hosts from a CSV file instead of typing them on the command line, in two modes:
+
+**Single** (one file -> one list, requires `-ListName`):
+```csv
+Host
+10.1.1.1
+10.1.1.2
+10.1.1.0/24
+```
+```powershell
+.\Sping.ps1 -ListName "North Sites" -ImportFile .\north_sites.csv -ListComment "North Italy routers" -ListSave
+```
+
+**Bulk** (one file -> several lists at once, `ListName` column present, omit `-ListName` on the command line):
+```csv
+ListName,Host,Comment
+North Sites,10.1.1.1,North Italy routers
+North Sites,10.1.1.2,
+South Sites,10.2.2.1,South Italy routers
+South Sites,10.2.2.2,
+```
+```powershell
+.\Sping.ps1 -ImportFile .\all_sites.csv -ListSave
+```
+
+The comment only needs to be written once per list (the first row of that group is enough), not on every row. Extra columns in the CSV are ignored, so you can point straight at a file you already use for something else without cleaning it up first.
+
 ## Console compatibility notes
 
 On consoles with a small vertical buffer (typical of the classic "Windows PowerShell"/conhost on some PCs, unlike Windows Terminal) the script explicitly forces a buffer height large enough to hold the banner, header, and all host rows, to prevent automatic scrolling from renumbering rows and breaking the dashboard.
+
+## Development
+
+A small [Pester](https://pester.dev/) test suite lives under `Tests/` and runs in CI on every push/PR. It covers the script's pure, isolated functions (IP/CIDR math, range/mask parsing, saved-list helpers, English/Italian string-table parity) - Sping.ps1 stays a single portable file (no modules), so the tests extract just the relevant function definitions via PowerShell's own AST parser instead of duplicating code or running the whole script. To run them locally: `Install-Module Pester -MinimumVersion 5.0` then `Invoke-Pester ./Tests`.
 
 ## Changelog
 

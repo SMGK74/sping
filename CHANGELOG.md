@@ -4,6 +4,37 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.24.0]
+
+### Fixed
+- **Subnet mask syntax completely broken** (`10.0.0.0/255.255.254.0`, documented in `-ComputerName`'s help): every valid mask was rejected with "the mask is not valid (bits aren't contiguous)". Root cause: the hex literal `0x80000000` is parsed by PowerShell as a signed Int32 (sign bit set = -2147483648) before the explicit `[uint32]` cast, and that cast checks the actual value, not just the bit pattern - so it failed, silently (no `$ErrorActionPreference = 'Stop'` was set), leaving the prefix-counting loop never running. Found by the new Pester tests (see below) on the very first run.
+- `PathTraceProgress` (the live `-PathTrace` progress line) was only ever defined in the Italian string table, never in English - with `-Language en` the line silently rendered blank instead of showing trace progress.
+- When DNS fails to resolve a host, the IP column now shows "Not resolved" instead of the terse `N/D`, and STATUS shows "DNS not resolved (failed attempts: N)" with a running count of consecutive failed resolutions, instead of a raw, often-English .NET exception message (e.g. "No such host is known").
+
+### Changed
+- `-MacMonitor` performance: a single `Get-NetNeighbor` call per cycle (indexed in memory by IP) replaces one separate call per monitored host - noticeably cheaper when monitoring many hosts on the same segment.
+- `settings.json` and `lists.json` are now written atomically (temp file + rename) so a crash or kill mid-save can never leave either file truncated or corrupted.
+- A warning is now shown when the combined host count from several ranges/lists exceeds the per-range safety cap (`-MaxRangeHosts`), even though each individual range was under it - the cap only ever protected a single entry, not the sum of several.
+- `R` key (reset counters) now also resets the new DNS-failure counter, consistent with how it already resets consecutive ping failures.
+- Basic range validation added to several numeric parameters (`-Count`, `-Port`, `-CertWarningDays`, `-TimeToLive`, `-TimeoutMillis`, `-IntervalMillis`, `-ResumeThreshold`): an out-of-range value now fails fast with a clear error instead of producing confusing behavior.
+- CSV/JSON logs now also record the DNS-failure counter (`DnsFailCount` column / `dnsFailCount` field), useful to see from historical logs how long a host stayed unresolvable.
+- Startup is now much faster with many FQDN hosts: the initial DNS resolution pass used to run one hostname at a time, blocking; it now resolves all hosts in parallel (same async approach already used for the ping cycles themselves), capped at `max(TimeoutMillis, 2000)` ms total instead of per host.
+- `F` key (cycle display filter: All / Up only / Down only) now also works in `-Summary` mode: the grid is rebuilt to show only the matching hosts, with the same debounce used elsewhere to avoid flicker on flapping networks. Previously the key only worked in the full dashboard and was silently ignored in `-Summary`.
+- Three parameters renamed for consistency with the noun-first-then-action convention already used elsewhere (see 2.20.0): `-SaveList` → `-ListSave`, `-RemoveList` → `-ListRemove`, `-ShowLists` → `-ListShow`. **Breaking change**: the previous names are no longer valid, no alias kept - update any scripts or scheduled tasks that use them.
+
+### Added
+- A Pester test suite (`Tests/Sping.Tests.ps1`) covering the pure, isolated functions: IP/CIDR math, range/mask parsing, saved-list helpers, and English/Italian string-table key parity. Runs in CI on every push/PR (new `pester.yml` workflow). Since Sping.ps1 is a single portable script (no modules, by design), the tests extract just the relevant function definitions via the PowerShell AST parser instead of duplicating their code or running the whole script.
+
+## [2.23.0]
+
+### Added
+- `-ImportFile` parameter: imports a list's hosts from a CSV file instead of typing them on the command line, with automatic delimiter detection (comma or semicolon). Two modes: single (`-ListName` + a CSV with a `Host` column) or bulk (a CSV with a `ListName` column, one list per distinct value, `-ListName` must be omitted on the command line).
+- `-ListComment` parameter: free-text description saved with a list, shown by `-ShowLists`. Also supported inside bulk import via a `Comment` column in the CSV (first non-empty value per list wins).
+- Two conflict checks with an explicit error: `-ImportFile` together with `-ComputerName` (where would the hosts come from?), and `-ImportFile` with a bulk-mode CSV together with an explicit `-ListName` (the list name is already in the file).
+
+### Changed
+- `lists.json` format: from a plain array of hosts per list to an object with `Hosts` and `Comment`. Lists saved by previous versions (plain array) keep working unchanged, and are automatically upgraded to the new format the next time they're saved.
+
 ## [2.22.0]
 
 ### Removed

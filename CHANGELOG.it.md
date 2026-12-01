@@ -4,6 +4,37 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.24.0]
+
+### Risolto
+- **Sintassi subnet mask completamente rotta** (`10.0.0.0/255.255.254.0`, documentata nell'help di `-ComputerName`): ogni mask valida veniva rifiutata con "la subnet mask non è valida (i bit non sono contigui)". Causa: il letterale esadecimale `0x80000000` viene interpretato da PowerShell come Int32 con segno (bit di segno attivo = -2147483648) prima del cast esplicito a `[uint32]`, e quel cast controlla il valore reale (non il semplice pattern di bit) quindi falliva, in silenzio (nessun `$ErrorActionPreference = 'Stop'` impostato), lasciando il ciclo di conteggio del prefisso senza mai girare. Trovato dai nuovi test Pester (vedi sotto) al primo utilizzo.
+- `PathTraceProgress` (la riga di avanzamento live di `-PathTrace`) era definita solo nella tabella stringhe italiana, mai in quella inglese - con `-Language en` la riga restava silenziosamente vuota invece di mostrare l'avanzamento del tracciamento.
+- Quando il DNS non risolve un host, la colonna IP ora mostra "Non risolto" invece del laconico `N/D`, e STATO mostra "DNS non risolto (tentativi falliti: N)" con un conteggio dei fallimenti di risoluzione consecutivi, invece di un messaggio di eccezione .NET grezzo e spesso in inglese (es. "No such host is known").
+
+### Modificato
+- Prestazioni di `-MacMonitor`: una sola chiamata `Get-NetNeighbor` per ciclo (indicizzata in memoria per IP) sostituisce una chiamata separata per ogni host monitorato - notevolmente più economico quando si monitorano molti host sullo stesso segmento.
+- `settings.json` e `lists.json` ora vengono scritti in modo atomico (file temporaneo + rinomina) così un crash o un kill a metà salvataggio non può mai lasciare uno dei due file troncato o corrotto.
+- Viene mostrato un avviso quando il totale degli host combinando più range/liste supera il limite di sicurezza per singolo range (`-MaxRangeHosts`), anche se ogni singolo range era sotto soglia - il limite proteggeva solo una singola voce, non la somma di più voci.
+- Il tasto `R` (azzera contatori) ora azzera anche il nuovo contatore dei fallimenti DNS, coerentemente con come già azzera i fallimenti ping consecutivi.
+- Aggiunta una validazione di base sul range di diversi parametri numerici (`-Count`, `-Port`, `-CertWarningDays`, `-TimeToLive`, `-TimeoutMillis`, `-IntervalMillis`, `-ResumeThreshold`): un valore fuori range ora fallisce subito con un errore chiaro invece di produrre un comportamento poco chiaro.
+- I log CSV/JSON ora registrano anche il contatore dei fallimenti DNS (colonna `DnsFailCount` / campo `dnsFailCount`), utile per vedere dai log storici per quanto tempo un host è rimasto non risolvibile.
+- L'avvio ora è molto più veloce con molti host FQDN: la risoluzione DNS iniziale avveniva un hostname alla volta, in modo bloccante; ora risolve tutti gli host in parallelo (stesso approccio asincrono già usato per i cicli di ping), con un tetto di `max(TimeoutMillis, 2000)` ms totali invece che per singolo host.
+- Il tasto `F` (cambia filtro visualizzazione: Tutti / Solo attivi / Solo inattivi) ora funziona anche in modalità `-Summary`: la griglia viene ricostruita mostrando solo gli host che superano il filtro, con lo stesso debounce usato altrove per evitare sfarfallio su reti instabili. In precedenza il tasto funzionava solo nella dashboard completa e veniva silenziosamente ignorato in `-Summary`.
+- Rinominati tre parametri per coerenza con la convenzione nome-poi-azione già usata altrove (vedi 2.20.0): `-SaveList` → `-ListSave`, `-RemoveList` → `-ListRemove`, `-ShowLists` → `-ListShow`. **Modifica non retrocompatibile**: i nomi precedenti non sono più validi, nessun alias mantenuto - aggiornare eventuali script o attività pianificate che li usano.
+
+### Aggiunto
+- Una suite di test Pester (`Tests/Sping.Tests.ps1`) che copre le funzioni pure e isolate: calcoli IP/CIDR, parsing di range/mask, helper delle liste salvate, e coerenza delle chiavi tra le tabelle stringhe inglese/italiana. Eseguita in CI a ogni push/PR (nuovo workflow `pester.yml`). Dato che Sping.ps1 è uno script singolo e portabile (nessun modulo, per scelta), i test estraggono solo le definizioni delle funzioni interessate tramite il parser AST di PowerShell invece di duplicarne il codice o eseguire l'intero script.
+
+## [2.23.0]
+
+### Aggiunto
+- Parametro `-ImportFile`: importa gli host di una lista da un file CSV invece di scriverli a riga di comando, con rilevamento automatico del separatore (virgola o punto e virgola). Due modalità: singola (`-ListName` + CSV con colonna `Host`) o massiva (CSV con colonna `ListName`, una lista per ogni valore distinto, `-ListName` va omesso a riga di comando).
+- Parametro `-ListComment`: descrizione libera salvata insieme a una lista, mostrata da `-ShowLists`. Anche supportato dentro l'import massivo tramite una colonna `Comment` nel CSV (primo valore non vuoto per lista).
+- Due controlli di conflitto con errore esplicito: `-ImportFile` insieme a `-ComputerName` (da dove arriverebbero gli host?), e `-ImportFile` con CSV in modalità massiva insieme a `-ListName` esplicito (il nome lista è già nel file).
+
+### Modificato
+- Formato di `lists.json`: da un semplice elenco di host per lista a un oggetto con `Hosts` e `Comment`. Le liste salvate da versioni precedenti (semplice array) continuano a funzionare senza modifiche, si aggiornano automaticamente al nuovo formato al primo salvataggio successivo.
+
 ## [2.22.0]
 
 ### Rimosso
