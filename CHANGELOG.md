@@ -9,7 +9,7 @@ All notable changes to this project are documented in this file.
 ### Added
 - Tab completion for `-ListName`: press Tab after `-ListName` to cycle through the saved lists, Shift+Tab to go back, Ctrl+Space to show them all in a menu with host count and comment as tooltip. Lists that start with the typed text come first, then lists that contain it (e.g. `Nord` also finds `Sedi Nord`). Names with spaces or special characters are quoted automatically. Works whether the script is launched as `.\Sping.ps1`, by full path, or as `sping` from PATH, and reads `lists.json` from the same place the script uses (`SpingData` next to the script, otherwise `%APPDATA%\SM-Script\Sping`).
 - When a saved list is used (`-ListName`), the dashboard header now shows a `List: <name> - <comment>` line, also in `-Summary` mode, so it's clear which list is being monitored. If extra hosts are also passed on the command line, their count is shown next to it (`+N from command line`). The line is truncated to the console width like the other rows.
-- `tools/New-SpingSiteLists.ps1`: generates the bulk-import CSV (`ListName,Host,Comment`) from a site/subnet table and a fixed host-position scheme (`-Offsets`), for many sites with different addressing. Supports several subnets per site, per-row offsets, and stops with a full error list instead of writing a partial file.
+- `tools/New-SpingSiteLists.ps1`: generates the bulk-import CSV (`ListName,Host,Comment`) from a site/subnet table and a fixed host-position scheme (`-Offsets`), for many sites with different addressing. Supports several subnets per site, per-row offsets, and stops with a full error list instead of writing a partial file. Included in the release ZIP under `tools\`.
 
 ## [2.24.0]
 

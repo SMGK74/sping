@@ -27,6 +27,8 @@ jobs:
           $packageDir = "package"
           New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
           Copy-Item -Path Sping.ps1, README.md, README.it.md, CHANGELOG.md, CHANGELOG.it.md, LICENSE -Destination $packageDir
+          # tools/ contiene script di supporto (es. New-SpingSiteLists.ps1) citati nel README: vanno nel pacchetto.
+          if (Test-Path tools) { Copy-Item -Path tools -Destination $packageDir -Recurse }
           $zipName = "Sping-$tag.zip"
           Compress-Archive -Path "$packageDir/*" -DestinationPath $zipName
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
