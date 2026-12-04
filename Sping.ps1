@@ -89,6 +89,9 @@
 
 .PARAMETER ListName
     Name of a previously saved host list to ping (can be combined with -ComputerName).
+    Supports Tab completion: press Tab after -ListName to cycle through saved lists (Shift+Tab goes
+    back, Ctrl+Space shows them all in a menu with host count and comment). Matches lists that start
+    with the typed text first, then lists that contain it. Names with spaces are quoted automatically.
 
 .PARAMETER Domain
     DNS suffix appended to every host (e.g. "contoso.local").
@@ -263,6 +266,52 @@ param(
     [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
     [string[]]$ComputerName,
 
+    # Completamento con Tab dei nomi lista salvati: premendo Tab dopo -ListName PowerShell propone le liste
+    # di lists.json, e ogni Tab successivo passa alla successiva (Shift+Tab torna indietro, Ctrl+Space le
+    # mostra tutte in un menu con numero host e commento). Prima le liste che INIZIANO col testo digitato,
+    # poi quelle che lo CONTENGONO (es. "Nord" trova anche "Sedi Nord"). Nomi con spazi vengono quotati.
+    # Il blocco gira nel contesto del completamento, non dello script: non puo' usare le funzioni o le
+    # variabili dello script, quindi ricalcola da se' il percorso di lists.json (stessa logica di
+    # Resolve-SpingDataDir: prima SpingData accanto allo script, poi %APPDATA%). Ogni errore viene
+    # ingoiato: un completamento fallito non deve mai sporcare la riga di comando.
+    [ArgumentCompleter({
+        param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+        try {
+            $scriptDir = $PSScriptRoot
+            if (-not $scriptDir) {
+                $cmd = Get-Command -Name $commandName -CommandType ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($cmd -and $cmd.Source) { $scriptDir = Split-Path -Parent $cmd.Source }
+            }
+            $candidates = @()
+            if ($scriptDir) { $candidates += (Join-Path (Join-Path $scriptDir 'SpingData') 'lists.json') }
+            if ($env:APPDATA) { $candidates += (Join-Path $env:APPDATA 'SM-Script\Sping\lists.json') }
+            $listsPath = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $listsPath) { return }
+
+            $lists = Get-Content -LiteralPath $listsPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if (-not $lists) { return }
+
+            $typed = ([string]$wordToComplete).Trim("'", '"')
+            $pattern = [System.Management.Automation.WildcardPattern]::Escape($typed)
+            $names = @($lists.PSObject.Properties.Name | Sort-Object)
+            $startsWith = @($names | Where-Object { $_ -like "$pattern*" })
+            $contains   = @($names | Where-Object { $_ -like "*$pattern*" -and $startsWith -notcontains $_ })
+
+            foreach ($name in ($startsWith + $contains)) {
+                $value = $lists.$name
+                if ($value -and $value.PSObject.Properties.Name -contains 'Hosts') {
+                    $hostCount = @($value.Hosts).Count
+                    $comment   = [string]$value.Comment
+                } else {
+                    $hostCount = @($value).Count
+                    $comment   = ''
+                }
+                $completion = if ($name -match "[\s'`"`$;,(){}@&|<>#]") { "'" + ($name -replace "'", "''") + "'" } else { $name }
+                $tooltip = if ($comment) { "$name  ($hostCount host) - $comment" } else { "$name  ($hostCount host)" }
+                [System.Management.Automation.CompletionResult]::new($completion, $name, 'ParameterValue', $tooltip)
+            }
+        } catch { }
+    })]
     [string]$ListName,
     [string]$Domain = '',
     [ValidateRange(1, [int]::MaxValue)]
@@ -319,7 +368,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.24.0'
+$script:ScriptVersion = '2.25.0'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -476,6 +525,9 @@ $script:BuiltInStrings = @{
         ManyHostsWarning      = "Note: monitoring {0} hosts with one row each won't fit on a normal screen. Consider -Summary for a more compact view."
         ManyHostsPrompt       = "You're about to monitor {0} hosts in full dashboard mode, which likely won't fit on one screen. Switch to -Summary? [Y/n]: "
         MonitoringBanner      = "Sping - monitoring {0} hosts in parallel"
+        ListBanner            = "List: {0}"
+        ListBannerWithComment = "List: {0} - {1}"
+        ListBannerExtraHosts  = " (+{0} from command line)"
         Instructions          = "Press H for the list of commands, Q or Ctrl+C to stop cleanly."
         ColHost               = "HOST"
         ColIp                 = "IP"
@@ -565,6 +617,9 @@ $script:BuiltInStrings = @{
         ManyHostsWarning      = "Nota: monitorare {0} host con una riga ciascuno non entra in uno schermo normale. Valuta -Summary per una vista piu' compatta."
         ManyHostsPrompt       = "Stai per monitorare {0} host in modalita' completa, che probabilmente non entra in una schermata. Passare a -Summary? [S/n]: "
         MonitoringBanner      = "Sping - monitoraggio {0} host in parallelo"
+        ListBanner            = "Lista: {0}"
+        ListBannerWithComment = "Lista: {0} - {1}"
+        ListBannerExtraHosts  = " (+{0} da riga di comando)"
         Instructions          = "Premi H per l'elenco dei comandi, Q oppure Ctrl+C per interrompere in modo pulito."
         ColHost               = "HOST"
         ColIp                 = "IP"
@@ -1001,6 +1056,9 @@ if ($ListName) {
     $lists = Get-SpingLists
     if ($lists.PSObject.Properties.Name -contains $ListName) {
         $rawTargets.AddRange([string[]](Get-SpingListHosts -ListValue $lists.$ListName))
+        # Per la riga "Lista: nome - commento" in testa alla dashboard (e alla griglia -Summary).
+        $script:ActiveListName    = $ListName
+        $script:ActiveListComment = Get-SpingListComment -ListValue $lists.$ListName
     } else {
         Write-Warning ($S.ListNotExistIgnored -f $ListName)
     }
@@ -1841,10 +1899,22 @@ try {
     }
 } catch { }
 
+# Riga con nome e commento della lista in uso. Stampata PRIMA dell'intestazione colonne: le posizioni delle
+# righe host (dashboardTop / summaryTop) vengono lette da CursorTop dopo, quindi una riga in piu' qui sopra
+# non sposta nulla. Troncata alla larghezza console come le altre righe, per non andare a capo.
+$listBannerLine = $null
+if ($script:ActiveListName) {
+    $listBannerLine = if ($script:ActiveListComment) { $S.ListBannerWithComment -f $script:ActiveListName, $script:ActiveListComment } else { $S.ListBanner -f $script:ActiveListName }
+    if ($ComputerName -and $ComputerName.Count -gt 0) { $listBannerLine += ($S.ListBannerExtraHosts -f $ComputerName.Count) }
+}
+
 if (-not $Summary) {
     Write-Host "`n$($S.MonitoringBanner -f $hostStates.Count)" -ForegroundColor Cyan
+    if ($listBannerLine) { Write-Host (Format-DashboardRow $listBannerLine) -ForegroundColor Yellow }
     Write-Host $S.Instructions
     Write-Host ''
+} elseif ($listBannerLine) {
+    Write-Host (Format-DashboardRow $listBannerLine) -ForegroundColor Yellow
 }
 
 if (-not $Summary) {

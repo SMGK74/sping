@@ -112,7 +112,7 @@ While monitoring, press `H` at any time to show/hide a panel listing every avail
 | `-DisplayFilter` | Which hosts to show: `All` (default), `UpOnly` (reachable only), `DownOnly` (unreachable only). In the full dashboard the view becomes compact (no gaps) and is redrawn when the set changes; in `-Summary` the grid is rebuilt to only the matching hosts. Either way, redraws are debounced to `ResumeThreshold` x `IntervalMillis` to avoid flicker on unstable networks. Cycle live with the `F` key during monitoring (All -> Up only -> Down only -> All), in both the full dashboard and `-Summary` mode |
 | `-MacMonitor` | Reads each host's MAC address from Windows' own neighbor table (`Get-NetNeighbor`, already correctly populated by the ping itself), instead of forcing a fresh ARP resolution that on multi-adapter PCs (VMware, VPN) can pick the wrong interface. Adds MAC1..MACn columns to the dashboard: MAC1 is the first address seen (green), each later distinct one fills the next column (red), flagging a deviation (possible IP conflict, replaced device, or ARP spoofing). Only works for hosts on the same local network segment, so this is not useful for hosts reachable only over a WAN. Every change is still fully logged to a file under `SpingData\macchanges` |
 | `-MacHistoryDepth` | Only with `-MacMonitor`: how many MAC1..MACn columns to show in the dashboard, reserved once at startup (default 3), never added mid-session to avoid recomputing the layout while running |
-| `-ListName` | Name of a saved host list (can be combined with `ComputerName`) |
+| `-ListName` | Name of a saved host list (can be combined with `ComputerName`). Press Tab after `-ListName` to cycle through saved lists (Ctrl+Space shows them all with host count and comment). The list name and comment are shown in yellow in the dashboard header |
 | `-Domain` | DNS suffix appended to every host |
 | `-Count` | Number of ping cycles (default: continuous) |
 | `-Protocol` | `Icmp` (default), `Http`, `Https`, or `Tcp`: with Http/Https each cycle sends a parallel web request, with Tcp a connection attempt to `-Port`, instead of an ICMP ping |
@@ -195,6 +195,27 @@ South Sites,10.2.2.2,
 ```
 
 The comment only needs to be written once per list (the first row of that group is enough), not on every row. Extra columns in the CSV are ignored, so you can point straight at a file you already use for something else without cleaning it up first.
+
+### Generating the bulk CSV from a site/subnet table
+
+When there are many sites with different addressing but devices always at the same position inside the subnet, `tools/New-SpingSiteLists.ps1` builds the bulk CSV for you from a simple table:
+
+```csv
+Sede;Subnet;Commento;Offsets
+Rome;10.1.0.0/23;Rome HQ;
+Rome;172.17.0.0/25;;1,21
+Milan;10.20.1.0/24;Milan HQ;
+```
+```powershell
+.\tools\New-SpingSiteLists.ps1 -InputFile .\sites.csv -Offsets 1,2,3,9,10,21,22 -ListPrefix "VVF-" -OutputFile .\sites_sping.csv
+.\Sping.ps1 -ImportFile .\sites_sping.csv -ListSave
+```
+
+- `Offsets` are positions inside each subnet: `1` = first host, `-1` = last host before broadcast. On a /24 they match the last octet.
+- A site with several subnets is written on several rows with the same name: they all end up in the same list.
+- The optional `Offsets` column overrides `-Offsets` for that row only; `-Offsets` can be omitted if every row has it.
+- If no comment is given, the site's subnets are used as the list comment.
+- On any error (invalid subnet, offset outside the subnet, same subnet repeated for a site) the output file is not written and all errors are listed together.
 
 ## Console compatibility notes
 

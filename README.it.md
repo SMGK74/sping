@@ -112,7 +112,7 @@ Durante il monitoraggio, premi `H` in qualsiasi momento per mostrare/nascondere 
 | `-DisplayFilter` | Quali host mostrare: `All` (default), `UpOnly` (solo raggiungibili), `DownOnly` (solo non raggiungibili). Nella dashboard completa la vista diventa compatta (senza buchi) e viene ridisegnata quando l'insieme cambia; in `-Summary` la griglia viene ricostruita mostrando solo gli host che superano il filtro. In entrambi i casi il ridisegno ha un debounce pari a `ResumeThreshold` × `IntervalMillis` per non sfarfallare su reti instabili. Cambia al volo con il tasto `F` durante il monitoraggio (Tutti → Solo attivi → Solo inattivi → Tutti), sia nella dashboard completa sia in modalità `-Summary` |
 | `-MacMonitor` | Legge l'indirizzo MAC di ogni host dalla tabella di vicinato di Windows (`Get-NetNeighbor`, già popolata correttamente dal ping stesso), invece di forzare una nuova risoluzione ARP che su PC con più adattatori (VMware, VPN) può scegliere l'interfaccia sbagliata. Aggiunge colonne MAC1..MACn alla dashboard: MAC1 è il primo indirizzo visto (verde), ogni indirizzo diverso successivo riempie la colonna successiva (rosso), a segnalare una deviazione (possibile conflitto IP, dispositivo sostituito, o ARP spoofing). Funziona solo per host sullo stesso segmento di rete locale, quindi non è utile per host raggiungibili solo via WAN. Ogni cambio è comunque salvato per intero in un file sotto `SpingData\macchanges` |
 | `-MacHistoryDepth` | Solo con `-MacMonitor`: quante colonne MAC1..MACn mostrare nella dashboard, riservate una volta sola all'avvio (default 3), mai aggiunte a metà sessione per non dover ricalcolare il layout durante il monitoraggio |
-| `-ListName` | Nome di una lista host salvata (combinabile con `ComputerName`) |
+| `-ListName` | Nome di una lista host salvata (combinabile con `ComputerName`). Premendo Tab dopo `-ListName` si scorrono le liste salvate (Ctrl+Space le mostra tutte con numero di host e commento). Nome e commento della lista compaiono in giallo nell'intestazione della dashboard |
 | `-Domain` | Suffisso DNS aggiunto a ogni host |
 | `-Count` | Numero di cicli di ping (default: continuo) |
 | `-Protocol` | `Icmp` (default), `Http`, `Https` o `Tcp`: con Http/Https ogni ciclo invia una richiesta web parallela, con Tcp un tentativo di connessione a `-Port`, invece di un ping ICMP |
@@ -195,6 +195,27 @@ Sedi Sud,10.2.2.2,
 ```
 
 Il commento va scritto una sola volta per lista (sulla prima riga di quel gruppo basta), non su tutte le righe. Colonne extra nel CSV vengono ignorate, quindi puoi puntare direttamente a un file che usi già per altro senza doverlo ripulire prima.
+
+### Generare il CSV massivo da una tabella sedi/subnet
+
+Con molte sedi a indirizzamento diverso ma apparati sempre nella stessa posizione dentro la subnet, `tools/New-SpingSiteLists.ps1` costruisce il CSV massivo partendo da una tabella semplice:
+
+```csv
+Sede;Subnet;Commento;Offsets
+Roma;10.1.0.0/23;Comando Roma;
+Roma;172.17.0.0/25;;1,21
+Milano;10.20.1.0/24;Comando Milano;
+```
+```powershell
+.\tools\New-SpingSiteLists.ps1 -InputFile .\sedi.csv -Offsets 1,2,3,9,10,21,22 -ListPrefix "VVF-" -OutputFile .\sedi_sping.csv
+.\Sping.ps1 -ImportFile .\sedi_sping.csv -ListSave
+```
+
+- Gli `Offsets` sono posizioni dentro ogni subnet: `1` = primo host, `-1` = ultimo host prima del broadcast. Su una /24 coincidono con l'ultimo ottetto.
+- Una sede con più subnet si scrive su più righe con lo stesso nome: finiscono tutte nella stessa lista.
+- La colonna facoltativa `Offsets` sostituisce `-Offsets` solo per quella riga; `-Offsets` si può omettere se tutte le righe la compilano.
+- Se il commento manca, come commento della lista vengono usate le subnet della sede.
+- Con qualsiasi errore (subnet non valida, offset fuori dalla subnet, stessa subnet ripetuta per una sede) il file non viene scritto e gli errori vengono elencati tutti insieme.
 
 ## Note di compatibilità console
 
