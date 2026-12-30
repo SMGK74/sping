@@ -4,6 +4,44 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.30.0]
+
+### Changed
+- Recovery announcements are queued and use a single voice: hosts that recover within about 3 seconds share one announcement, hosts that recover while it is being spoken are announced right after it. Above 10 hosts only their number is spoken. A host that goes down again before the announcement is not announced. The `A` key silences the voice at once and empties the queue. Previously every host created its own voice and they all spoke at the same time.
+
+## [2.29.0]
+
+### Added
+- Always-visible row with the active filter (`F` key): gray for all, green for up only, red for down only.
+
+## [2.28.0]
+
+### Added
+- The session comment is written to the logs: last `Comment` column in the CSV, `comment` field in the JSON. When continuing a CSV started by an earlier version, the old format is kept, without the comment.
+
+### Fixed
+- CSV: a status containing commas shifted the columns; it is now quoted.
+
+## [2.27.0]
+
+### Added
+- `-Comment` parameter and `C` key: optional session comment, shown in the header and in the final summary. Live: Enter saves, Esc cancels, empty text removes it. Pinging continues while typing.
+
+## [2.26.0]
+
+### Added
+- Pages: only the hosts that fit in the window are drawn, the others are reached with PageUp/PageDown or the Left/Right arrows. Pages are recomputed when the window is resized.
+- Status row with page, unreachable hosts and how many of them are off screen. Replaces the too-many-hosts warning.
+
+### Fixed
+- With more hosts than window rows, also in `-Summary`, the screen scrolled and hosts overwrote each other.
+- `-DisplayFilter DownOnly` with every host up left the rows on "waiting...".
+
+## [2.25.1]
+
+### Fixed
+- Wrapped and misaligned rows in windows under 61 columns and after narrowing the window in the full view. The whole screen is now redrawn on every resize.
+
 ## [2.25.0]
 
 ### Added

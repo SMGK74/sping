@@ -93,7 +93,7 @@ Al primo avvio, lo script propone di aggiungere la sua cartella al PATH utente d
 .\Sping.ps1 -ShowSettings
 ```
 
-Durante il monitoraggio, premi `H` in qualsiasi momento per mostrare/nascondere un pannello con tutti i comandi disponibili (`A` per gli avvisi, `F` per il filtro host, `R` per azzerare i contatori, `L` per attivare/disattivare la scrittura del log, `T` per attivare/disattivare la traccia automatica su fallimento senza riavviare la sessione, `Q`/`Ctrl+C` per interrompere in modo pulito). Viene sempre stampato un riepilogo finale, senza errori di terminazione.
+Durante il monitoraggio, premi `H` in qualsiasi momento per mostrare/nascondere un pannello con tutti i comandi disponibili (`A` per gli avvisi, `F` per il filtro host, `PagSu`/`PagGiù` o frecce sinistra/destra per le pagine, `C` per il commento della sessione, `R` per azzerare i contatori, `L` per attivare/disattivare la scrittura del log, `T` per attivare/disattivare la traccia automatica su fallimento senza riavviare la sessione, `Q`/`Ctrl+C` per interrompere in modo pulito). Viene sempre stampato un riepilogo finale, senza errori di terminazione.
 
 ## Parametri principali
 
@@ -113,6 +113,7 @@ Durante il monitoraggio, premi `H` in qualsiasi momento per mostrare/nascondere 
 | `-MacMonitor` | Legge l'indirizzo MAC di ogni host dalla tabella di vicinato di Windows (`Get-NetNeighbor`, già popolata correttamente dal ping stesso), invece di forzare una nuova risoluzione ARP che su PC con più adattatori (VMware, VPN) può scegliere l'interfaccia sbagliata. Aggiunge colonne MAC1..MACn alla dashboard: MAC1 è il primo indirizzo visto (verde), ogni indirizzo diverso successivo riempie la colonna successiva (rosso), a segnalare una deviazione (possibile conflitto IP, dispositivo sostituito, o ARP spoofing). Funziona solo per host sullo stesso segmento di rete locale, quindi non è utile per host raggiungibili solo via WAN. Ogni cambio è comunque salvato per intero in un file sotto `SpingData\macchanges` |
 | `-MacHistoryDepth` | Solo con `-MacMonitor`: quante colonne MAC1..MACn mostrare nella dashboard, riservate una volta sola all'avvio (default 3), mai aggiunte a metà sessione per non dover ricalcolare il layout durante il monitoraggio |
 | `-ListName` | Nome di una lista host salvata (combinabile con `ComputerName`). Premendo Tab dopo `-ListName` si scorrono le liste salvate (Ctrl+Space le mostra tutte con numero di host e commento). Nome e commento della lista compaiono in giallo nell'intestazione della dashboard |
+| `-Comment` | Commento facoltativo della sessione, mostrato nell'intestazione e nel riepilogo finale e scritto nei log. Modificabile dal vivo con il tasto `C`. Non viene salvato: per il commento di una lista usa `-ListComment` |
 | `-Domain` | Suffisso DNS aggiunto a ogni host |
 | `-Count` | Numero di cicli di ping (default: continuo) |
 | `-Protocol` | `Icmp` (default), `Http`, `Https` o `Tcp`: con Http/Https ogni ciclo invia una richiesta web parallela, con Tcp un tentativo di connessione a `-Port`, invece di un ping ICMP |
@@ -124,7 +125,7 @@ Durante il monitoraggio, premi `H` in qualsiasi momento per mostrare/nascondere 
 | `-TimeToLive` | TTL dei pacchetti ping (solo `-Protocol Icmp`) |
 | `-TimeoutMillis` | Timeout in ms per ogni risposta |
 | `-IntervalMillis` | Pausa in ms tra un ciclo e l'altro. Con `-Protocol Http`/`Https`/`Tcp` viene imposto un minimo di 3000 ms, anche se richiedi un valore più basso, per non rischiare di sembrare un flood/DDoS verso gli host monitorati |
-| `-ResumeThreshold` | Fallimenti consecutivi da cui la riga passa da arancione a rosso, e sotto cui scatta l'allarme sonoro al ripristino |
+| `-ResumeThreshold` | Fallimenti consecutivi da cui la riga passa da arancione a rosso, e da cui scatta l'allarme al ripristino. Gli host che risalgono quasi insieme hanno un unico annuncio, gli altri vengono annunciati in coda; oltre 10 si dice solo quanti sono |
 | `-Summary` | Griglia compatta invece di una riga per host. Il numero di colonne per riga è sempre calcolato automaticamente dalla larghezza della finestra attuale, aggiornandosi anche durante l'esecuzione al ridimensionamento |
 | `-SoundFile` | WAV riprodotto al ripristino di un host |
 | `-Log` / `-LogFile` | Abilita il logging (default o percorso custom). Attivabile/disattivabile anche al volo durante il monitoraggio con il tasto `L`, senza riavviare la sessione |
@@ -216,6 +217,10 @@ Milano;10.20.1.0/24;Comando Milano;
 - La colonna facoltativa `Offsets` sostituisce `-Offsets` solo per quella riga; `-Offsets` si può omettere se tutte le righe la compilano.
 - Se il commento manca, come commento della lista vengono usate le subnet della sede.
 - Con qualsiasi errore (subnet non valida, offset fuori dalla subnet, stessa subnet ripetuta per una sede) il file non viene scritto e gli errori vengono elencati tutti insieme.
+
+## Pagine
+
+Si vedono solo gli host che entrano nella finestra; gli altri sono nelle pagine successive, sia nella vista completa sia in `-Summary`. Una riga sempre visibile indica pagina, host inattivi e quanti di questi sono fuori schermo. Ingrandendo la finestra le pagine si ricalcolano da sole.
 
 ## Note di compatibilità console
 

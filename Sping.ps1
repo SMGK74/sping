@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.24.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.30.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -9,6 +9,10 @@
     alert when a host that was down comes back up. Settings, saved host lists and language files
     are stored as JSON in a "SpingData" folder next to the script when that location is writable
     (fully portable - copy the whole folder anywhere), otherwise under %APPDATA%\SM-Script\Sping.
+
+    Only the hosts that fit in the window are drawn: the others are on further pages (PageUp/PageDown or
+    Left/Right arrow). A status row always shows page, unreachable hosts and how many of them are off
+    screen. Pages are recomputed whenever the window is resized.
 
     Press H at any time during monitoring for an on-screen list of every available keyboard
     shortcut (stop, alerts, host filter, counter reset, live logging toggle). Q or Ctrl+C always
@@ -93,6 +97,13 @@
     back, Ctrl+Space shows them all in a menu with host count and comment). Matches lists that start
     with the typed text first, then lists that contain it. Names with spaces are quoted automatically.
 
+.PARAMETER Comment
+    Optional free text describing what this session is monitoring, shown in yellow in the dashboard header
+    (like a saved list's comment) and in the final summary. It can be added, changed or removed at any time
+    during monitoring with the C key (Enter saves, Esc cancels, empty text removes it). It is also written
+    to the log, on every row, as it was at that moment (last CSV column, or "comment" in Json). It belongs
+    to this session only: it is never saved as a setting. To store a comment with a list, use -ListComment instead.
+
 .PARAMETER Domain
     DNS suffix appended to every host (e.g. "contoso.local").
 
@@ -139,7 +150,9 @@
     gli host monitorati.
 
 .PARAMETER ResumeThreshold
-    Number of consecutive failures after which a recovery triggers the sound/voice alert.
+    Number of consecutive failures after which a recovery triggers the sound/voice alert. Hosts that recover
+    within about 3 seconds share a single announcement; hosts that recover while it is being spoken are
+    announced together right after it. Above 10 hosts only their number is spoken.
 
 .PARAMETER Summary
     Show a compact grid instead of one full row per host. Columns per row are always computed
@@ -230,6 +243,9 @@
     .\Sping.ps1 db-server-01 -Protocol Tcp -Port 1433
 
 .EXAMPLE
+    .\Sping.ps1 10.0.0.1 10.0.0.2 -Comment "Router dopo cambio firmware"
+
+.EXAMPLE
     .\Sping.ps1 -ListName Core -DisplayFilter DownOnly
 
 .EXAMPLE
@@ -313,6 +329,7 @@ param(
         } catch { }
     })]
     [string]$ListName,
+    [string]$Comment = '',
     [string]$Domain = '',
     [ValidateRange(1, [int]::MaxValue)]
     [int]$Count,
@@ -368,7 +385,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.25.0'
+$script:ScriptVersion = '2.30.0'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -522,12 +539,17 @@ $script:BuiltInStrings = @{
         AlertsOn              = "Alerts: ON"
         AlertsOff             = "Alerts: OFF"
         WidthWarning          = "Note: the window is narrower than {0} columns, some columns will be cut off. Widen the window or use -Summary."
-        ManyHostsWarning      = "Note: monitoring {0} hosts with one row each won't fit on a normal screen. Consider -Summary for a more compact view."
+        PageStatus            = "Page {0}/{1} | down: {2} ({3} off screen) | hosts {4}-{5} of {6}"
+        PageStatusKeys        = " | PgUp/PgDn to change page"
+        PageSummaryHint       = " | -Summary for a more compact view"
+        WindowTooLow          = "Window too short: hosts are not visible, make it taller | down: {0}"
         ManyHostsPrompt       = "You're about to monitor {0} hosts in full dashboard mode, which likely won't fit on one screen. Switch to -Summary? [Y/n]: "
         MonitoringBanner      = "Sping - monitoring {0} hosts in parallel"
         ListBanner            = "List: {0}"
         ListBannerWithComment = "List: {0} - {1}"
         ListBannerExtraHosts  = " (+{0} from command line)"
+        SessionComment        = "Comment: {0}"
+        CommentPrompt         = "Comment (Enter saves, Esc cancels): "
         Instructions          = "Press H for the list of commands, Q or Ctrl+C to stop cleanly."
         ColHost               = "HOST"
         ColIp                 = "IP"
@@ -557,6 +579,8 @@ $script:BuiltInStrings = @{
         HelpQuit              = "  Q / Ctrl+C  Stop cleanly"
         HelpAlerts            = "  A           Toggle sound/voice alert on or off"
         HelpFilter            = "  F           Cycle which hosts are shown (All / Up only / Down only)"
+        HelpComment           = "  C           Write or edit the session comment"
+        HelpPage              = "  PgUp/PgDn   Previous/next page of hosts (also Left/Right arrow)"
         HelpReset             = "  R           Reset accumulated counters (sent, received, lost, jitter)"
         HelpHelp              = "  H           Show/hide this help"
         HelpLog               = "  L           Toggle logging on or off (does not restart the session)"
@@ -574,6 +598,7 @@ $script:BuiltInStrings = @{
         PathTraceProgress     = "Path trace {0}: hop {1}/{2} -> {3}"
         PathTraceNextIn       = "Next path trace: {0} in {1} min"
         FilterLabel           = "Filter"
+        FilterKeyHint         = " (F to change)"
         FilterAll             = "All"
         FilterUpOnly          = "Up only"
         FilterDownOnly        = "Down only"
@@ -581,6 +606,9 @@ $script:BuiltInStrings = @{
         RequestError          = "Request error"
         Timeout               = "Timeout"
         ResumeSpeech          = "The address {0} is reachable again"
+        ResumeSpeechMany      = "The addresses {0} are reachable again"
+        ResumeSpeechAnd       = " and "
+        ResumeSpeechCount     = "{0} addresses are reachable again"
         TcpError              = "Connection error"
         TcpOpen               = "Port {0} open"
         TcpPortRequired       = "-Port is required with -Protocol Tcp."
@@ -614,12 +642,17 @@ $script:BuiltInStrings = @{
         AlertsOn              = "Avvisi: ON"
         AlertsOff             = "Avvisi: OFF"
         WidthWarning          = "Nota: la finestra e' piu' stretta di {0} colonne, alcune colonne verranno tagliate. Allarga la finestra o usa -Summary."
-        ManyHostsWarning      = "Nota: monitorare {0} host con una riga ciascuno non entra in uno schermo normale. Valuta -Summary per una vista piu' compatta."
+        PageStatus            = "Pagina {0}/{1} | inattivi: {2} ({3} fuori schermo) | host {4}-{5} di {6}"
+        PageStatusKeys        = " | PagSu/PagGiu per cambiare pagina"
+        PageSummaryHint       = " | -Summary per una vista piu' compatta"
+        WindowTooLow          = "Finestra troppo bassa: host non visibili, allungala | inattivi: {0}"
         ManyHostsPrompt       = "Stai per monitorare {0} host in modalita' completa, che probabilmente non entra in una schermata. Passare a -Summary? [S/n]: "
         MonitoringBanner      = "Sping - monitoraggio {0} host in parallelo"
         ListBanner            = "Lista: {0}"
         ListBannerWithComment = "Lista: {0} - {1}"
         ListBannerExtraHosts  = " (+{0} da riga di comando)"
+        SessionComment        = "Commento: {0}"
+        CommentPrompt         = "Commento (Invio salva, Esc annulla): "
         Instructions          = "Premi H per l'elenco dei comandi, Q oppure Ctrl+C per interrompere in modo pulito."
         ColHost               = "HOST"
         ColIp                 = "IP"
@@ -649,6 +682,8 @@ $script:BuiltInStrings = @{
         HelpQuit              = "  Q / Ctrl+C  Interrompi in modo pulito"
         HelpAlerts            = "  A           Attiva/disattiva l'allarme sonoro/vocale"
         HelpFilter            = "  F           Cambia il filtro host mostrati (Tutti / Solo attivi / Solo inattivi)"
+        HelpComment           = "  C           Scrivi o modifica il commento della sessione"
+        HelpPage              = "  Pag Su/Giu  Pagina di host precedente/successiva (anche frecce sinistra/destra)"
         HelpReset             = "  R           Azzera i contatori accumulati (inviati, ricevuti, persi, jitter)"
         HelpHelp              = "  H           Mostra/nascondi questa guida"
         HelpLog               = "  L           Attiva/disattiva la scrittura del log (senza riavviare la sessione)"
@@ -666,6 +701,7 @@ $script:BuiltInStrings = @{
         PathTraceProgress     = "Tracciamento {0}: hop {1}/{2} -> {3}"
         PathTraceNextIn       = "Prossima traccia percorso: {0} tra {1} min"
         FilterLabel           = "Filtro"
+        FilterKeyHint         = " (F per cambiare)"
         FilterAll             = "Tutti"
         FilterUpOnly          = "Solo attivi"
         FilterDownOnly        = "Solo inattivi"
@@ -673,6 +709,9 @@ $script:BuiltInStrings = @{
         RequestError          = "Errore richiesta"
         Timeout               = "Timeout"
         ResumeSpeech          = "L'indirizzo {0} e' di nuovo raggiungibile"
+        ResumeSpeechMany      = "Gli indirizzi {0} sono di nuovo raggiungibili"
+        ResumeSpeechAnd       = " e "
+        ResumeSpeechCount     = "{0} indirizzi sono di nuovo raggiungibili"
         TcpError              = "Errore di connessione"
         TcpOpen               = "Porta {0} aperta"
         TcpPortRequired       = "-Port e' obbligatorio con -Protocol Tcp."
@@ -1599,19 +1638,78 @@ function Start-SpingPathTraceStep {
     }
 }
 
-function Invoke-ResumeAlert {
-    param([string]$TargetHost, [string]$WavFile)
-    try {
-        if ($WavFile -and (Test-Path $WavFile)) {
-            $player = New-Object System.Media.SoundPlayer $WavFile
-            $player.Play()
+# Annunci di ripristino: UNA sola voce per tutta la sessione e una coda di host da annunciare. Prima ogni host
+# creava la propria voce e parlavano tutte insieme.
+$script:resumeGroupMs     = 3000   # attesa per raccogliere in un solo annuncio gli host che risalgono quasi insieme
+$script:resumeMaxNames    = 10     # oltre questo numero si dice quanti sono, invece di leggerli tutti
+$script:resumeQueue       = New-Object System.Collections.Generic.List[object]
+$script:resumeQueueSince  = $null  # quando e' entrato in coda il primo host non ancora annunciato
+$script:resumeSynth       = $null
+$script:resumeSynthFailed = $false
+$script:resumePrompt      = $null  # annuncio in corso
+$script:resumePromptLimit = $null
+
+function Add-SpingResumeAlert {
+    param($State)
+    if ($script:resumeQueue.Contains($State)) { return }
+    if ($script:resumeQueue.Count -eq 0) { $script:resumeQueueSince = Get-Date }
+    $script:resumeQueue.Add($State)
+}
+
+function Get-SpingResumeText {
+    param([string[]]$Names)
+    if ($Names.Count -eq 1) { return ($script:S.ResumeSpeech -f $Names[0]) }
+    if ($Names.Count -gt $script:resumeMaxNames) { return ($script:S.ResumeSpeechCount -f $Names.Count) }
+    $list = ($Names[0..($Names.Count - 2)] -join ', ') + $script:S.ResumeSpeechAnd + $Names[-1]
+    return ($script:S.ResumeSpeechMany -f $list)
+}
+
+function Update-SpingResumeAlert {
+    # Richiamata di continuo dal ciclo principale: non blocca mai. Fa partire un annuncio solo se la voce e' libera
+    # e se e' passato il tempo di raccolta; chi risale nel frattempo resta in coda per l'annuncio successivo.
+    if ($script:resumePrompt) {
+        if (-not $script:resumePrompt.IsCompleted) {
+            # Rete di sicurezza: se la voce resta appesa (es. dispositivo audio scollegato) la coda non si blocca per sempre.
+            if ((Get-Date) -lt $script:resumePromptLimit) { return }
+            try { $script:resumeSynth.SpeakAsyncCancelAll() } catch { }
         }
-        Add-Type -AssemblyName System.Speech -ErrorAction Stop
-        $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-        $synth.SpeakAsync(($script:S.ResumeSpeech -f $TargetHost)) | Out-Null
-    } catch {
-        1..3 | ForEach-Object { [console]::Beep(900, 250) }
+        $script:resumePrompt = $null
     }
+    if ($script:resumeQueue.Count -eq 0) { return }
+    if (((Get-Date) - $script:resumeQueueSince).TotalMilliseconds -lt $script:resumeGroupMs) { return }
+
+    # Chi nel frattempo e' ricaduto non va annunciato come raggiungibile: se e' di nuovo giu' per davvero esce dalla
+    # coda (ci rientrera' quando risale), se ha perso solo qualche ping aspetta il prossimo giro.
+    $ready = @($script:resumeQueue | Where-Object { $_.Success })
+    $waiting = @($script:resumeQueue | Where-Object { -not $_.Success -and $_.ConsecutiveFails -lt $ResumeThreshold })
+    $script:resumeQueue.Clear()
+    foreach ($w in $waiting) { $script:resumeQueue.Add($w) }
+    $script:resumeQueueSince = Get-Date
+    if ($ready.Count -eq 0) { return }
+
+    try {
+        if ($SoundFile -and (Test-Path $SoundFile)) { (New-Object System.Media.SoundPlayer $SoundFile).Play() }
+    } catch { }
+    if (-not $script:resumeSynthFailed) {
+        try {
+            if (-not $script:resumeSynth) {
+                Add-Type -AssemblyName System.Speech -ErrorAction Stop
+                $script:resumeSynth = New-Object System.Speech.Synthesis.SpeechSynthesizer -ErrorAction Stop
+            }
+            $script:resumePrompt = $script:resumeSynth.SpeakAsync((Get-SpingResumeText -Names @($ready | ForEach-Object { $_.Host })))
+            $script:resumePromptLimit = (Get-Date).AddSeconds(15 + 10 * [Math]::Min($ready.Count, $script:resumeMaxNames))
+            return
+        } catch { $script:resumeSynthFailed = $true }
+    }
+    # Voce non disponibile: un solo segnale acustico per tutto il gruppo.
+    try { 1..3 | ForEach-Object { [console]::Beep(900, 250) } } catch { }
+}
+
+function Stop-SpingResumeAlert {
+    # Zittisce subito la voce e svuota la coda (avvisi disattivati con A, o uscita).
+    $script:resumeQueue.Clear()
+    $script:resumePrompt = $null
+    if ($script:resumeSynth) { try { $script:resumeSynth.SpeakAsyncCancelAll() } catch { } }
 }
 
 #endregion
@@ -1687,6 +1785,7 @@ function Get-SpingDisplayStatus {
     # Quando il DNS non risolve, lo StatusText del motore di ping e' spesso un messaggio tecnico grezzo
     # (es. "No such host is known", non localizzato) che confonde piu' che aiutare: lo sostituiamo con un
     # messaggio coerente con la colonna IP, arricchito dal numero di tentativi falliti consecutivi.
+    if ($State.ResolvedIp -eq 'N/D' -and $State.DnsFailCount -eq 0) { return $script:S.Waiting }
     if ($State.ResolvedIp -eq 'N/D') { return ($script:S.DnsNotResolvedStatus -f $State.DnsFailCount) }
     return $State.StatusText
 }
@@ -1700,7 +1799,7 @@ $hostStates = foreach ($h in $targets) {
         TotalLost        = 0
         ConsecutiveFails = 0
         TtlExpiredCount  = 0
-        StatusText       = 'in attesa...'
+        StatusText       = $S.Waiting
         LastRtt          = $null
         Success          = $false
         PingObj          = $null
@@ -1724,7 +1823,7 @@ $hostStates = foreach ($h in $targets) {
         PathChangedThisCycle = $false
         PathChangeOldHops = $null
         PathChangeNewHops = $null
-        OriginalRow = $null
+        Row = 0
         MacAddress = $null
         PreviousMacAddress = $null
         MacChangedThisCycle = $false
@@ -1780,9 +1879,19 @@ if ($hostStates.Count -gt 40 -and -not $Summary) {
 
 Clear-Host
 
-$consoleWidth = [console]::WindowWidth - 1
-if ($consoleWidth -lt 60) { $consoleWidth = 60 }
-$script:maxEverConsoleWidth = $consoleWidth
+# Larghezza utile = colonne reali della finestra meno una (scrivere nell'ultima colonna puo' far andare a capo).
+# Nessun minimo forzato: con un minimo di 60, sotto le 61 colonne ogni riga andava a capo e sfasava le altre.
+$script:consoleWidth = [Math]::Max(1, [console]::WindowWidth - 1)
+# Ultime dimensioni della finestra per cui e' stato disegnato lo schermo (vedi Update-SpingWindowSize).
+# Zero = "mai disegnato": il primo richiamo di Update-SpingWindowSize disegna tutto.
+$script:lastWinWidth = 0
+$script:lastWinHeight = [console]::WindowHeight
+$script:pendingWinSize = $null
+$script:pendingWinTime = $null
+# Ultimo testo INTERO (non troncato) e colore di ogni riga fissa, indicizzati per numero di riga: servono a
+# ridisegnare intestazione e avvisi alla nuova larghezza dopo un ridimensionamento.
+$script:lineCache = @{}
+$script:nextHeaderRow = 0
 
 # Larghezza della colonna HOST calcolata sul nome piu' lungo tra quelli monitorati (min 12, con un margine di 2),
 # cosi' host con FQDN lunghi non sfasano le colonne successive.
@@ -1802,6 +1911,20 @@ function Format-DashboardRow {
     if ($Text.Length -ge $consoleWidth) { $Text.Substring(0, $consoleWidth) } else { $Text.PadRight($consoleWidth) }
 }
 
+function Write-SpingHeaderLine {
+    param([string]$Text, [System.ConsoleColor]$Color = [console]::ForegroundColor)
+    # Riserva la prossima riga fissa dell'intestazione e ne memorizza il testo INTERO. Non stampa nulla: il
+    # disegno, all'avvio come dopo un ridimensionamento, passa sempre da Update-SpingWindowSize.
+    $script:lineCache[$script:nextHeaderRow] = @{ Text = $Text; Color = $Color }
+    $script:nextHeaderRow++
+}
+
+function Get-SpingWidthWarning {
+    # Testo dell'avviso "finestra troppo stretta", vuoto se tutte le colonne entrano.
+    if ($script:consoleWidth -lt $script:neededWidth) { return ($S.WidthWarning -f $script:neededWidth) }
+    return ''
+}
+
 function Get-SpingAutoSummaryColumns {
     # Quante celle (nome host piu' 5 caratteri di margine) entrano nella larghezza attuale della finestra.
     $winWidth = try { [Math]::Max(20, $Host.UI.RawUI.WindowSize.Width) } catch { 80 }
@@ -1812,7 +1935,7 @@ function Get-SpingAutoSummaryColumns {
 }
 
 function Get-SpingFilteredHostStates {
-    # Logica di filtro condivisa fra la vista compatta della dashboard completa (Update-SpingCompactLayout)
+    # Logica di filtro condivisa fra la vista completa (una riga per host)
     # e la griglia -Summary, cosi' il tasto F si comporta allo stesso modo in entrambe le modalita' invece
     # di essere disponibile solo nella prima. Niente "switch" annidato dentro Where-Object: ridefinirebbe
     # silenziosamente $_ (vedi il commento gia' presente altrove nel file sullo stesso bug storico).
@@ -1823,7 +1946,7 @@ function Get-SpingFilteredHostStates {
     })
 }
 
-Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
+Write-SpingHeaderLine "Sping v$ScriptVersion" DarkCyan
 
 # Riga di stato avvisi (riga 1, sotto la versione) e riga di stato log (riga 2): sempre le primissime righe
 # stampate, colorate, per dare un feedback immediato quando si preme A o L. Il titolo della finestra
@@ -1831,21 +1954,19 @@ Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 $script:alertsEnabled = -not [bool]$DisableAlerts
 $script:displayFilter = $DisplayFilter
 $script:traceOnFailureEnabled = [bool]$TraceOnFailure
-$script:lastCompactHostNames = @()
-$script:lastCompactRedrawTime = $null
 $initialAlertText = if ($script:alertsEnabled) { $S.AlertsOn } else { $S.AlertsOff }
 $initialAlertColor = if ($script:alertsEnabled) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Red }
-Write-Host (Format-DashboardRow $initialAlertText) -ForegroundColor $initialAlertColor
+Write-SpingHeaderLine $initialAlertText $initialAlertColor
 $script:alertsRow = 1
 
 $initialLogText = if ($script:loggingEnabled) { $S.LogOn } else { $S.LogOff }
 $initialLogColor = if ($script:loggingEnabled) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Red }
-Write-Host (Format-DashboardRow $initialLogText) -ForegroundColor $initialLogColor
+Write-SpingHeaderLine $initialLogText $initialLogColor
 $script:logStatusRow = 2
 
 $initialAutoTraceText = if ($script:traceOnFailureEnabled) { $S.AutoTraceOn } else { $S.AutoTraceOff }
 $initialAutoTraceColor = if ($script:traceOnFailureEnabled) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Red }
-Write-Host (Format-DashboardRow $initialAutoTraceText) -ForegroundColor $initialAutoTraceColor
+Write-SpingHeaderLine $initialAutoTraceText $initialAutoTraceColor
 $script:autoTraceStatusRow = 3
 
 $script:pathChangeNoticeRow = $null
@@ -1855,35 +1976,34 @@ $nextNoticeRow = 4
 if (-not $Summary) {
     # Riservata sempre (non solo se -TraceOnFailure e' attivo all'avvio): con il tasto T si puo' accendere
     # la traccia automatica a meta' sessione, quindi la riga deve gia' esistere quando serve.
-    Write-Host (Format-DashboardRow '')
+    Write-SpingHeaderLine ''
     $script:traceNoticeRow = $nextNoticeRow
     $nextNoticeRow++
     # Stesso discorso per l'avviso dimensione log: il logging si puo' accendere a caldo con L.
-    Write-Host (Format-DashboardRow '')
+    Write-SpingHeaderLine ''
     $script:logSizeWarningRow = $nextNoticeRow
     $nextNoticeRow++
 }
 if ($PathTrace -and -not $Summary) {
-    Write-Host (Format-DashboardRow '')
+    Write-SpingHeaderLine ''
     $script:pathChangeNoticeRow = $nextNoticeRow
     $nextNoticeRow++
-    Write-Host (Format-DashboardRow '')
+    Write-SpingHeaderLine ''
     $script:pathTraceProgressRow = $nextNoticeRow
     $nextNoticeRow++
 }
 if ($MacMonitor -and -not $Summary) {
-    Write-Host (Format-DashboardRow '')
+    Write-SpingHeaderLine ''
     $script:macChangeNoticeRow = $nextNoticeRow
     $nextNoticeRow++
 }
 
 if (-not $Summary) {
-    $neededWidth = $hostColWidth + $(if ($showCertColumn) { 97 } else { 88 }) + 2 + $(if ($showMacColumns) { ($macColWidth * $MacHistoryDepth) + 2 } else { 0 })
-    if ($consoleWidth -lt $neededWidth) {
-        $warnText = $S.WidthWarning -f $neededWidth
-        if ($warnText.Length -gt $consoleWidth) { $warnText = $warnText.Substring(0, $consoleWidth) }
-        Write-Host $warnText -ForegroundColor DarkYellow
-    }
+    $script:neededWidth = $hostColWidth + $(if ($showCertColumn) { 97 } else { 88 }) + 2 + $(if ($showMacColumns) { ($macColWidth * $MacHistoryDepth) + 2 } else { 0 })
+    # Riga sempre riservata (vuota se la finestra basta; prende il posto della riga vuota sopra il titolo):
+    # cosi' l'avviso puo' comparire o sparire quando la finestra viene ridimensionata.
+    $script:widthWarningRow = $script:nextHeaderRow
+    Write-SpingHeaderLine (Get-SpingWidthWarning) DarkYellow
 }
 
 # Assicura che il buffer verticale della console sia abbastanza alto da contenere tutto il contenuto stampato,
@@ -1900,7 +2020,7 @@ try {
 } catch { }
 
 # Riga con nome e commento della lista in uso. Stampata PRIMA dell'intestazione colonne: le posizioni delle
-# righe host (dashboardTop / summaryTop) vengono lette da CursorTop dopo, quindi una riga in piu' qui sopra
+# righe host ($script:bodyTop) sono calcolate dopo, quindi una riga in piu' qui sopra
 # non sposta nulla. Troncata alla larghezza console come le altre righe, per non andare a capo.
 $listBannerLine = $null
 if ($script:ActiveListName) {
@@ -1909,13 +2029,26 @@ if ($script:ActiveListName) {
 }
 
 if (-not $Summary) {
-    Write-Host "`n$($S.MonitoringBanner -f $hostStates.Count)" -ForegroundColor Cyan
-    if ($listBannerLine) { Write-Host (Format-DashboardRow $listBannerLine) -ForegroundColor Yellow }
-    Write-Host $S.Instructions
-    Write-Host ''
+    Write-SpingHeaderLine ($S.MonitoringBanner -f $hostStates.Count) Cyan
+    if ($listBannerLine) { Write-SpingHeaderLine $listBannerLine Yellow }
+    Write-SpingHeaderLine $S.Instructions
 } elseif ($listBannerLine) {
-    Write-Host (Format-DashboardRow $listBannerLine) -ForegroundColor Yellow
+    Write-SpingHeaderLine $listBannerLine Yellow
 }
+# Commento facoltativo della sessione (-Comment o tasto C). La riga e' sempre riservata, anche se vuota: il
+# commento puo' essere aggiunto in qualsiasi momento senza spostare le altre righe.
+$script:sessionComment = ($Comment -replace '[\x00-\x1F\x7F]+', ' ').Trim()
+$script:commentEditing = $false
+$script:commentBuffer = ''
+$script:commentRow = $script:nextHeaderRow
+Write-SpingHeaderLine '' Yellow
+# Riga con il filtro attivo (tasto F), sempre visibile.
+$script:filterRow = $script:nextHeaderRow
+Write-SpingHeaderLine ''
+# Riga di stato delle pagine (vedi Write-SpingPageStatus): nella vista completa prende il posto della riga vuota
+# che c'era sopra i titoli delle colonne.
+$script:pageStatusRow = $script:nextHeaderRow
+Write-SpingHeaderLine ''
 
 if (-not $Summary) {
     $headerArgs = @($S.ColHost, $S.ColIp, $S.ColRtt, $S.ColJitter, $S.ColSent, $S.ColReceived, $S.ColLost, $S.ColLossPct, $S.ColTtlExp)
@@ -1927,68 +2060,31 @@ if (-not $Summary) {
         $headerLine += '  ' + ($macColFormat -f $macHeaderArgs)
     }
     $headerLine += '  ' + $S.ColStatus
-    Write-Host (Format-DashboardRow $headerLine) -ForegroundColor DarkGray
-    Start-Sleep -Milliseconds 30   # lascia che il buffer/ConPTY si stabilizzi prima di leggere CursorTop
-    $dashboardTop = [console]::CursorTop
-    for ($i = 0; $i -lt $hostStates.Count; $i++) {
-        $state = $hostStates[$i]
-        $state | Add-Member -NotePropertyName Row -NotePropertyValue ($dashboardTop + $i) -Force
-        $state.OriginalRow = $dashboardTop + $i
-        $placeholderArgs = @($state.Host, (Get-SpingDisplayIp $state), '-', '-', 0, 0, 0, 0, 0)
-        if ($showCertColumn) { $placeholderArgs += '-' }
-        $placeholderLine = $rowFormat -f $placeholderArgs
-        if ($showMacColumns) {
-            $macPlaceholderArgs = @(1..$MacHistoryDepth | ForEach-Object { '-' })
-            $placeholderLine += '  ' + ($macColFormat -f $macPlaceholderArgs)
-        }
-        $placeholderLine += '  ' + $S.Waiting
-        Write-Host (Format-DashboardRow $placeholderLine)
-    }
-    if ($hostStates.Count -gt 40) {
-        # Stampato DOPO tutte le righe host (non prima): le righe della dashboard, una volta create, restano
-        # fisse e si aggiornano per posizione, quindi se questo avviso e' l'ultima cosa stampata resta
-        # visibile in fondo senza scorrere via, a differenza di un avviso stampato prima di centinaia di righe.
-        Write-Host ($S.ManyHostsWarning -f $hostStates.Count) -ForegroundColor DarkYellow
-    }
-} else {
-    # Griglia compatta: numero di host per riga calcolato automaticamente dalla larghezza della finestra,
-    # larghezza cella basata sul nome host piu' lungo.
-    $script:summaryCellWidth = $hostColWidth + 5
-    $script:currentSummaryColumns = Get-SpingAutoSummaryColumns
-    $hostsPerRow = $script:currentSummaryColumns
-    # Parte gia' filtrata se -DisplayFilter e' stato passato insieme a -Summary all'avvio (prima veniva
-    # ignorato in questo caso: il filtro funzionava solo nella dashboard completa, mai nella griglia).
-    $initialSummaryStates = Get-SpingFilteredHostStates
-    $script:gridRows = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt $initialSummaryStates.Count; $i += $hostsPerRow) {
-        $lastIdx = [Math]::Min($i + $hostsPerRow - 1, $initialSummaryStates.Count - 1)
-        $script:gridRows.Add([PSCustomObject]@{ Hosts = $initialSummaryStates[$i..$lastIdx]; Row = 0 })
-    }
-    Start-Sleep -Milliseconds 30
-    $script:summaryTop = [console]::CursorTop
-    for ($r = 0; $r -lt $script:gridRows.Count; $r++) {
-        $script:gridRows[$r].Row = $script:summaryTop + $r
-        $placeholder = ($script:gridRows[$r].Hosts | ForEach-Object { "{0,-$hostColWidth} --  " -f $_.Host }) -join ''
-        Write-Host (Format-DashboardRow $placeholder)
-    }
+    Write-SpingHeaderLine $headerLine DarkGray
 }
 
-$script:helpAreaRow = if ($Summary) { $script:summaryTop + $script:gridRows.Count + 1 } else { $dashboardTop + $hostStates.Count + 1 }
+# Prima riga disponibile per gli host: tutto cio' che sta sopra e' intestazione a posizione fissa.
+$script:bodyTop = $script:nextHeaderRow
 $script:helpVisible = $false
+$script:helpAreaRow = $script:bodyTop
 $script:logSizeWarned = $false
 $script:pendingTraceStarts = New-Object System.Collections.Generic.List[string]
-$script:lastSummaryWinWidth = try { $Host.UI.RawUI.WindowSize.Width } catch { 0 }
-$script:lastSummaryResizeTime = $null
-# Tracciano l'insieme di host attualmente mostrati nella griglia -Summary quando il filtro Up/Down e'
-# attivo, per accorgersi quando cambia (un host passa da su a giu' o viceversa) e ricostruire la griglia
-# di conseguenza nel loop principale, con lo stesso debounce usato per la vista compatta della dashboard
-# completa (vedi Update-SpingCompactLayout) cosi' non sfarfalla su una rete che flappa in continuazione.
-$script:lastSummaryFilterHostNames = if ($Summary) { @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host }) } else { @() }
-$script:lastSummaryFilterRedrawTime = $null
-$script:helpLineCount = 0
+$script:firstCycleDone = $false
+# Stato della vista: host che passano il filtro, e parte di essi disegnata nella pagina corrente.
+$script:viewStates = @()
+$script:viewRedrawTime = $null
+$script:pageStates = @()
+$script:gridRows = @()
+$script:pageAnchor = 0        # indice del primo host da mostrare: resta visibile anche se cambia la dimensione della pagina
+$script:pageIndex = 0
+$script:pageCount = 1
+$script:hostsPerPage = 1
+$script:windowTooLow = $false
 
 function Write-DashboardLine {
     param([int]$Row, [string]$Text, [System.ConsoleColor]$Color = [console]::ForegroundColor)
+    $script:lineCache[$Row] = @{ Text = $Text; Color = $Color }   # per il ridisegno dopo un ridimensionamento
+    if ($Row -ge $script:lastWinHeight) { return }   # fuori dalla finestra: scriverci farebbe scorrere o sovrascrivere altre righe
     try {
         [console]::SetCursorPosition(0, $Row)
         $prevColor = [console]::ForegroundColor
@@ -2002,9 +2098,8 @@ function Write-DashboardLine {
 
 function Write-SpingHostRow {
     param($State)
-    # Le righe restano SEMPRE nella stessa posizione fissa assegnata all'avvio: un host escluso dal filtro
-    # non sposta gli altri, viene semplicemente svuotato. Questo evita di dover ricalcolare le posizioni
-    # (fonte, in passato, di diversi bug di rendering legati allo scroll del buffer console).
+    # La riga ($State.Row) e' assegnata da Update-SpingView. Un host che esce dal filtro viene svuotato subito;
+    # gli altri si ricompattano al successivo ridisegno della vista (con debounce, vedi Update-SpingViewData).
     $visible = switch ($script:displayFilter) {
         'UpOnly'   { $State.Success }
         'DownOnly' { -not $State.Success }
@@ -2050,51 +2145,165 @@ function Write-SpingHostRow {
     Write-DashboardSegments -Row $State.Row -Segments $segments
 }
 
-function Update-SpingCompactLayout {
-    param([switch]$ForceRedraw)
+function Update-SpingView {
+    param([switch]$ResetPage)
+    # Calcola quanti host entrano ORA nella finestra, sceglie la pagina e ridisegna tutta la zona host (piu' la
+    # guida, se aperta). E' l'unico punto che assegna le righe, per la vista completa e per la griglia -Summary:
+    # non si scrive mai oltre il fondo della finestra, quindi lo schermo non scorre.
+    if ($ResetPage) { $script:pageAnchor = 0 }
+    $perRow = if ($Summary) { Get-SpingAutoSummaryColumns } else { 1 }
+    $helpLines = if ($script:helpVisible) { @(Get-SpingHelpLines) } else { @() }
+    $rows = $script:lastWinHeight - $script:bodyTop - 1      # l'ultima riga della finestra resta libera
+    $script:windowTooLow = ($rows -lt 1)
+    if ($script:helpVisible) { $rows -= $helpLines.Count + 1 }   # la guida toglie spazio agli host, non li copre
+    $rows = [Math]::Max(1, $rows)
 
-    # Riusa esclusivamente lo spazio gia' riservato all'avvio (dashboardTop .. dashboardTop+hostStates.Count-1):
-    # non stampa mai piu' righe di quante ce ne fossero in origine, quindi nessun rischio di sforare il buffer
-    # o di dover ricalcolare l'altezza console. Nessun Clear-Host: solo le righe coinvolte vengono riscritte.
-    # Niente "switch" annidato dentro Where-Object: switch ridefinisce silenziosamente $_ al valore su cui
-    # sta facendo lo switch (qui, la stringa del filtro), non piu' all'host corrente della pipeline - motivo
-    # esatto per cui il filtro non funzionava (vedi CHANGELOG).
-    $matching = @($hostStates | Where-Object {
-        if ($script:displayFilter -eq 'UpOnly') { $_.Success }
-        elseif ($script:displayFilter -eq 'DownOnly') { -not $_.Success }
-        else { $true }
-    })
-    $matchingNames = @($matching | ForEach-Object { $_.Host })
+    $total = $script:viewStates.Count
+    $script:hostsPerPage = $rows * $perRow
+    $script:pageCount = [int][Math]::Max(1, [Math]::Ceiling($total / $script:hostsPerPage))
+    # La pagina e' quella che contiene l'host "ancora": ingrandendo o rimpicciolendo la finestra si resta sugli stessi host.
+    $script:pageIndex = [int][Math]::Min([Math]::Floor($script:pageAnchor / $script:hostsPerPage), $script:pageCount - 1)
+    $first = $script:pageIndex * $script:hostsPerPage
+    $last = [Math]::Min($first + $script:hostsPerPage, $total) - 1
+    $script:pageStates = if ($last -ge $first) { @($script:viewStates[$first..$last]) } else { @() }
 
-    $setChanged = $matchingNames.Count -ne $script:lastCompactHostNames.Count
-    if (-not $setChanged) {
-        for ($i = 0; $i -lt $matchingNames.Count; $i++) {
-            if ($matchingNames[$i] -ne $script:lastCompactHostNames[$i]) { $setChanged = $true; break }
+    $newGridRows = New-Object System.Collections.Generic.List[object]
+    $used = 0
+    for ($i = 0; $i -lt $script:pageStates.Count; $i += $perRow) {
+        $row = $script:bodyTop + $used
+        if ($Summary) {
+            $end = [Math]::Min($i + $perRow, $script:pageStates.Count) - 1
+            $newGridRows.Add([PSCustomObject]@{ Hosts = @($script:pageStates[$i..$end]); Row = $row })
+        } else {
+            $script:pageStates[$i].Row = $row
         }
+        $used++
     }
+    $script:gridRows = $newGridRows
+    Write-SpingPageRows
+    # Svuota tutto cio' che resta sotto, fino al fondo della finestra (righe di una pagina piu' piena, guida chiusa).
+    for ($row = $script:bodyTop + $used; $row -lt $script:lastWinHeight; $row++) { Write-DashboardLine -Row $row -Text '' }
 
-    # Debounce: non ridisegna piu' spesso di quanto impieghi un host a essere considerato "down" per davvero
-    # (ResumeThreshold cicli), cosi' una rete che flappa non fa sfarfallare la vista compatta in continuazione.
-    $debounceMs = [Math]::Max(1000, $ResumeThreshold * $IntervalMillis)
-    $debounceElapsed = (-not $script:lastCompactRedrawTime) -or (((Get-Date) - $script:lastCompactRedrawTime).TotalMilliseconds -ge $debounceMs)
+    $script:helpAreaRow = $script:bodyTop + $used + 1
+    for ($i = 0; $i -lt $helpLines.Count; $i++) {
+        Write-DashboardLine -Row ($script:helpAreaRow + $i) -Text $helpLines[$i] -Color ([System.ConsoleColor]::Cyan)
+    }
+    Write-SpingPageStatus
+}
 
-    if ($setChanged -and ($ForceRedraw -or $debounceElapsed)) {
-        for ($r = 0; $r -lt $hostStates.Count; $r++) { Write-DashboardLine -Row ($dashboardTop + $r) -Text '' }
-        for ($i = 0; $i -lt $matching.Count; $i++) {
-            $matching[$i].Row = $dashboardTop + $i
-            Write-SpingHostRow -State $matching[$i]
-        }
-        $script:lastCompactHostNames = $matchingNames
-        $script:lastCompactRedrawTime = Get-Date
+function Write-SpingPageRows {
+    # Riscrive i dati degli host della pagina corrente, senza spostare nulla.
+    if ($Summary) {
+        foreach ($gridRow in $script:gridRows) { Write-SpingSummaryGridRow -GridRow $gridRow }
     } else {
-        # Il debounce non e' ancora scaduto: continua a mostrare l'ultimo insieme ridisegnato, aggiornando
-        # solo i dati live di quegli host (posizione invariata), anche se nel frattempo qualcuno e' entrato
-        # o uscito dal filtro - comparira'/sparira' al prossimo ridisegno.
-        foreach ($displayedName in $script:lastCompactHostNames) {
-            $s = $hostStates | Where-Object { $_.Host -eq $displayedName } | Select-Object -First 1
-            if ($s) { Write-SpingHostRow -State $s }
+        foreach ($pState in $script:pageStates) { Write-SpingHostRow -State $pState }
+    }
+}
+
+function Write-SpingPageStatus {
+    # Riga sempre visibile: pagina, host inattivi e quanti di questi NON sono sullo schermo (in rosso se ce ne sono).
+    # I dati importanti stanno all'inizio, cosi' restano leggibili anche in una finestra stretta.
+    $down = 0; $downShown = 0
+    if ($script:firstCycleDone) {
+        $down = @($hostStates | Where-Object { -not $_.Success }).Count
+        $downShown = @($script:pageStates | Where-Object { -not $_.Success }).Count
+    }
+    if ($script:windowTooLow) {
+        Write-DashboardLine -Row $script:pageStatusRow -Text ($S.WindowTooLow -f $down) -Color ([System.ConsoleColor]::Red)
+        return
+    }
+    $total = $script:viewStates.Count
+    $from = if ($total -gt 0) { $script:pageIndex * $script:hostsPerPage + 1 } else { 0 }
+    $to = if ($total -gt 0) { $from + $script:pageStates.Count - 1 } else { 0 }
+    $hidden = $down - $downShown
+    $text = $S.PageStatus -f ($script:pageIndex + 1), $script:pageCount, $down, $hidden, $from, $to, $total
+    if ($script:pageCount -gt 1) { $text += $S.PageStatusKeys }
+    if (-not $Summary -and $hostStates.Count -gt 40) { $text += $S.PageSummaryHint }
+    $color = if ($hidden -gt 0) { [System.ConsoleColor]::Red } elseif ($down -gt 0) { [System.ConsoleColor]::DarkYellow } else { [System.ConsoleColor]::Gray }
+    Write-DashboardLine -Row $script:pageStatusRow -Text $text -Color $color
+}
+
+function Update-SpingViewData {
+    param([switch]$Force)
+    # Da chiamare a ogni ciclo: se l'insieme di host che passano il filtro e' cambiato ricostruisce la vista,
+    # altrimenti aggiorna solo i dati. Debounce di ResumeThreshold cicli, cosi' una rete che flappa non fa
+    # sfarfallare lo schermo; con -Force (primo ciclo) il cambio e' immediato.
+    $matching = @(Get-SpingFilteredHostStates)
+    $changed = $matching.Count -ne $script:viewStates.Count
+    for ($i = 0; -not $changed -and $i -lt $matching.Count; $i++) {
+        if ($matching[$i].Host -ne $script:viewStates[$i].Host) { $changed = $true }
+    }
+    $debounceMs = [Math]::Max(1000, $ResumeThreshold * $IntervalMillis)
+    $debounceElapsed = (-not $script:viewRedrawTime) -or (((Get-Date) - $script:viewRedrawTime).TotalMilliseconds -ge $debounceMs)
+    if ($changed -and ($Force -or $debounceElapsed)) {
+        $script:viewStates = $matching
+        $script:viewRedrawTime = Get-Date
+        Update-SpingView
+    } else {
+        Write-SpingPageRows
+        Write-SpingPageStatus
+    }
+}
+
+function Get-SpingFilterName {
+    switch ($script:displayFilter) {
+        'UpOnly'   { return $script:S.FilterUpOnly }
+        'DownOnly' { return $script:S.FilterDownOnly }
+        default    { return $script:S.FilterAll }
+    }
+}
+
+function Write-SpingFilterLine {
+    # Quali host si stanno guardando: grigio = tutti, verde = solo attivi, rosso = solo inattivi.
+    $color = switch ($script:displayFilter) {
+        'UpOnly'   { [System.ConsoleColor]::Green }
+        'DownOnly' { [System.ConsoleColor]::Red }
+        default    { [System.ConsoleColor]::Gray }
+    }
+    Write-DashboardLine -Row $script:filterRow -Text "$($S.FilterLabel): $(Get-SpingFilterName)$($S.FilterKeyHint)" -Color $color
+}
+
+function Write-SpingCommentLine {
+    # Commento della sessione, oppure la riga di scrittura mentre lo si modifica con il tasto C.
+    if ($script:commentEditing) {
+        # Se il testo non entra si mostra la parte finale, dove si sta scrivendo.
+        $room = [Math]::Max(1, $script:consoleWidth - $S.CommentPrompt.Length - 1)
+        $shown = $script:commentBuffer
+        if ($shown.Length -gt $room) { $shown = $shown.Substring($shown.Length - $room) }
+        Write-DashboardLine -Row $script:commentRow -Text ($S.CommentPrompt + $shown + '_') -Color ([System.ConsoleColor]::White)
+    } else {
+        $text = if ($script:sessionComment) { $S.SessionComment -f $script:sessionComment } else { '' }
+        Write-DashboardLine -Row $script:commentRow -Text $text -Color ([System.ConsoleColor]::Yellow)
+    }
+}
+
+function Edit-SpingComment {
+    param([System.ConsoleKeyInfo]$Key)
+    # Gestisce UN tasto durante la scrittura del commento. Non aspetta mai l'utente: il ping continua. In questa
+    # modalita' le lettere (Q compresa) sono testo; Ctrl+C e' gia' stato gestito prima e ferma sempre lo script.
+    switch ($Key.Key) {
+        ([System.ConsoleKey]::Enter) {
+            $script:sessionComment = $script:commentBuffer.Trim()
+            $script:commentEditing = $false
+            break
+        }
+        ([System.ConsoleKey]::Escape) { $script:commentEditing = $false; break }
+        ([System.ConsoleKey]::Backspace) {
+            if ($script:commentBuffer.Length -gt 0) { $script:commentBuffer = $script:commentBuffer.Substring(0, $script:commentBuffer.Length - 1) }
+            break
+        }
+        default {
+            if (-not [char]::IsControl($Key.KeyChar) -and $script:commentBuffer.Length -lt 200) { $script:commentBuffer += $Key.KeyChar }
         }
     }
+}
+
+function Move-SpingPage {
+    param([int]$Delta)
+    $target = [Math]::Max(0, [Math]::Min($script:pageCount - 1, $script:pageIndex + $Delta))
+    if ($target -eq $script:pageIndex) { return }
+    $script:pageAnchor = $target * $script:hostsPerPage
+    Update-SpingView
 }
 
 function Get-SpingHelpLines {
@@ -2104,6 +2313,8 @@ function Get-SpingHelpLines {
     $lines.Add($S.HelpAlerts)
     # Il filtro F ora funziona anche nella griglia -Summary, quindi la riga di help va mostrata sempre.
     $lines.Add($S.HelpFilter)
+    $lines.Add($S.HelpPage)
+    $lines.Add($S.HelpComment)
     $lines.Add($S.HelpReset)
     $lines.Add($S.HelpLog)
     $lines.Add($S.HelpTrace)
@@ -2115,55 +2326,49 @@ function Write-SpingSummaryGridRow {
     param($GridRow)
     $segments = New-Object System.Collections.Generic.List[object]
     foreach ($state in $GridRow.Hosts) {
-        $sym = if ($state.Success) { '!!' } elseif ($state.StatusText -eq 'TtlExpired') { 'TT' } else { '..' }
+        $sym = if (-not $script:firstCycleDone) { '--' } elseif ($state.Success) { '!!' } elseif ($state.StatusText -eq 'TtlExpired') { 'TT' } else { '..' }
         $cellText = "{0,-$hostColWidth} {1,-2}  " -f $state.Host, $sym
         $segments.Add(@{ Text = $cellText; Color = (Get-StatusColor $state) })
     }
     Write-DashboardSegments -Row $GridRow.Row -Segments $segments
 }
 
-function Update-SpingSummaryGrid {
-    # Ricostruisce la griglia -Summary da capo dopo un ridimensionamento della finestra (solo quando le
-    # colonne sono automatiche): libera le vecchie righe, ricalcola quante colonne entrano ora, riassegna le
-    # righe da $script:summaryTop (posizione fissa, mai cambiata) e ridisegna con i dati correnti degli host.
-    # Aggiorna anche $script:consoleWidth: restava fissa al valore dell'avvio, cosi' Format-DashboardRow
-    # continuava a riempire/troncare le righe per la larghezza vecchia, e il terminale le mandava a capo da
-    # solo perche' non corrispondevano piu' alla larghezza reale - causa esatta dello "sfarfallio" segnalato.
-    $script:consoleWidth = [Math]::Max(60, [console]::WindowWidth - 1)
-    $script:maxEverConsoleWidth = [Math]::Max($script:maxEverConsoleWidth, $script:consoleWidth)
-    # Cancella tutto lo spazio massimo possibile (un host per riga, il caso estremo), non solo le righe della
-    # griglia precedente: durante un trascinamento "vivo" del bordo finestra, la larghezza puo' oscillare
-    # piu' volte in rapida sequenza, e cancellare solo l'ultima griglia nota lasciava frammenti delle
-    # ricostruzioni intermedie. Usa $script:maxEverConsoleWidth (il massimo mai raggiunto, tenuto a mano) e
-    # non la larghezza del buffer in questo momento: anche il buffer stesso puo' essersi ristretto insieme
-    # alla finestra, quindi non basta piu' a garantire di coprire contenuto scritto quando era piu' largo.
-    $maxPossibleRows = $hostStates.Count
-    $fullBlank = ' ' * $script:maxEverConsoleWidth
-    for ($r = 0; $r -lt $maxPossibleRows; $r++) {
-        try { [console]::SetCursorPosition(0, $script:summaryTop + $r); [console]::Write($fullBlank) } catch { }
+function Update-SpingWindowSize {
+    param([switch]$Force)
+    # Se la finestra e' cambiata, aggiorna la larghezza e ridisegna TUTTO lo schermo. Non basta riscrivere le
+    # righe: restringendo la finestra il terminale manda a capo da solo quelle gia' stampate e le sposta.
+    # Senza -Force aspetta che le dimensioni siano ferme da 200 ms, cosi' trascinare il bordo non sfarfalla.
+    try { $w = [console]::WindowWidth; $h = [console]::WindowHeight } catch { return }
+    if ($w -le 0 -or ($w -eq $script:lastWinWidth -and $h -eq $script:lastWinHeight)) { $script:pendingWinSize = $null; return }
+    if (-not $Force) {
+        if ($script:pendingWinSize -ne "${w}x$h") { $script:pendingWinSize = "${w}x$h"; $script:pendingWinTime = Get-Date; return }
+        if (((Get-Date) - $script:pendingWinTime).TotalMilliseconds -lt 200) { return }
     }
-    $script:currentSummaryColumns = Get-SpingAutoSummaryColumns
-    $hostsPerRow = $script:currentSummaryColumns
-    # Usa Get-SpingFilteredHostStates (non $hostStates grezzo) cosi' la griglia rispetta il filtro Up/Down
-    # attivo anche quando viene ricostruita per un ridimensionamento della finestra, non solo al tasto F.
-    $filteredStates = Get-SpingFilteredHostStates
-    $newGridRows = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt $filteredStates.Count; $i += $hostsPerRow) {
-        $lastIdx = [Math]::Min($i + $hostsPerRow - 1, $filteredStates.Count - 1)
-        $newGridRows.Add([PSCustomObject]@{ Hosts = $filteredStates[$i..$lastIdx]; Row = 0 })
+    $script:pendingWinSize = $null
+    $script:lastWinWidth = $w
+    $script:lastWinHeight = $h
+    $script:consoleWidth = [Math]::Max(1, $w - 1)
+
+    try { [console]::Clear() } catch { }
+    # 1) Intestazione e avvisi: stesso testo, troncato alla nuova larghezza.
+    if (-not $Summary) { $script:lineCache[$script:widthWarningRow] = @{ Text = (Get-SpingWidthWarning); Color = [System.ConsoleColor]::DarkYellow } }
+    foreach ($row in @($script:lineCache.Keys | Where-Object { $_ -lt $script:bodyTop } | Sort-Object)) {
+        $cached = $script:lineCache[$row]
+        Write-DashboardLine -Row $row -Text $cached.Text -Color $cached.Color
     }
-    for ($r = 0; $r -lt $newGridRows.Count; $r++) {
-        $newGridRows[$r].Row = $script:summaryTop + $r
-    }
-    $script:gridRows = $newGridRows
-    foreach ($gridRow in $script:gridRows) { Write-SpingSummaryGridRow -GridRow $gridRow }
-    $script:helpAreaRow = $script:summaryTop + $script:gridRows.Count + 1
+
+    Write-SpingCommentLine
+    Write-SpingFilterLine
+
+    # 2) Host e guida: le pagine si ricalcolano sulla nuova finestra (se ora ci sta tutto, resta una pagina sola).
+    Update-SpingView
 }
 
 function Get-StatusColor {
     param($State)
     # Priorita': FQDN non risolto (giallo) > esito ping. Sotto soglia i fallimenti sono arancione (perdita iniziale),
     # da soglia (ResumeThreshold) in su diventano rosso fisso (host considerato down).
+    if (-not $script:firstCycleDone) { return [System.ConsoleColor]::Gray }   # ancora nessuna risposta attesa
     if ($State.ResolvedIp -eq 'N/D') { return [System.ConsoleColor]::Yellow }
     if ($State.Success) { return [System.ConsoleColor]::Green }
     if ($State.ConsecutiveFails -ge $ResumeThreshold) { return [System.ConsoleColor]::Red }
@@ -2173,6 +2378,7 @@ function Get-StatusColor {
 
 function Write-DashboardSegments {
     param([int]$Row, [System.Collections.Generic.List[object]]$Segments)
+    if ($Row -ge $script:lastWinHeight) { return }
     try {
         [console]::SetCursorPosition(0, $Row)
         $prevColor = [console]::ForegroundColor
@@ -2210,11 +2416,7 @@ $previousTreatCtrlC = [console]::TreatControlCAsInput
 
 function Update-SpingWindowTitle {
     $alertText = if ($script:alertsEnabled) { $script:S.AlertsOn } else { $script:S.AlertsOff }
-    $filterLabel = switch ($script:displayFilter) {
-        'UpOnly'   { $script:S.FilterUpOnly }
-        'DownOnly' { $script:S.FilterDownOnly }
-        default    { $script:S.FilterAll }
-    }
+    $filterLabel = Get-SpingFilterName
     $logLabel = if ($script:loggingEnabled) { $script:S.LogOn } else { $script:S.LogOff }
     $traceLabel = if ($script:traceOnFailureEnabled) { $script:S.AutoTraceOn } else { $script:S.AutoTraceOff }
     try {
@@ -2224,15 +2426,30 @@ function Update-SpingWindowTitle {
 
 Update-SpingWindowTitle
 
+function ConvertTo-SpingCsvField {
+    param([string]$Text)
+    # Virgolette solo se servono (virgola, virgolette o a capo nel testo), raddoppiando quelle interne: le righe
+    # senza questi caratteri restano identiche a prima.
+    if ($Text -match '[",\r\n]') { return '"' + ($Text -replace '"', '""') + '"' }
+    return $Text
+}
+
 function Open-SpingLogWriter {
     $logDirForFile = Split-Path $LogFile -Parent
     if ($logDirForFile -and -not (Test-Path $logDirForFile)) { New-Item -ItemType Directory -Path $logDirForFile -Force | Out-Null }
     $fileIsNew = -not (Test-Path $LogFile)
+    # Un CSV iniziato da una versione precedente non ha la colonna Comment: si continua col suo formato, per non
+    # scrivere righe con piu' colonne dell'intestazione.
+    $script:logHasComment = $true
+    if (-not $fileIsNew -and $LogFormat -ne 'Json') {
+        $firstLine = Get-Content -LiteralPath $LogFile -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($firstLine) { $script:logHasComment = $firstLine -match ',Comment$' } else { $fileIsNew = $true }
+    }
     # Opened once per activation, not reopened every cycle. Append mode: se il logging viene disattivato e
     # poi riattivato con L nella stessa sessione, riprende sullo stesso file invece di crearne uno nuovo.
     $writer = New-Object System.IO.StreamWriter($LogFile, $true, [System.Text.Encoding]::UTF8)
     $writer.AutoFlush = $true
-    if ($fileIsNew -and $LogFormat -ne 'Json') { $writer.WriteLine('Timestamp,Cycle,Host,ResolvedIp,Status,RoundtripMs,ConsecutiveFails,TotalSent,TotalReceived,TotalLost,DnsFailCount') }
+    if ($fileIsNew -and $LogFormat -ne 'Json') { $writer.WriteLine('Timestamp,Cycle,Host,ResolvedIp,Status,RoundtripMs,ConsecutiveFails,TotalSent,TotalReceived,TotalLost,DnsFailCount,Comment') }
     return $writer
 }
 
@@ -2241,9 +2458,16 @@ try {
         $script:logWriter = Open-SpingLogWriter
     }
 
+    # Primo disegno completo: intestazione, prima pagina di host in attesa, riga di stato.
+    $script:viewStates = @(Get-SpingFilteredHostStates)
+    Update-SpingWindowSize -Force
+
     for ($cycle = 1; $cycle -le $Count -and -not $stopRequested; $cycle++) {
 
         Start-SpingCycle -HostStates $hostStates -Ttl $TimeToLive -TimeoutMs $TimeoutMillis -Protocol $Protocol -Port $Port
+
+        # Prima di scrivere qualsiasi riga: la finestra puo' essere cambiata mentre si aspettavano le risposte.
+        Update-SpingWindowSize -Force
 
         if ($PathTrace) {
             foreach ($state in $hostStates) {
@@ -2367,7 +2591,7 @@ try {
             if ($state.Success) {
                 $state.TotalReceived++
                 if ($script:alertsEnabled -and $state.ConsecutiveFails -ge $ResumeThreshold -and $state.ConsecutiveFails -gt 0) {
-                    Invoke-ResumeAlert -TargetHost $state.Host -WavFile $SoundFile
+                    Add-SpingResumeAlert -State $state
                 }
                 $state.ConsecutiveFails = 0
             } else {
@@ -2405,76 +2629,50 @@ try {
                         totalLost        = $state.TotalLost
                         certDaysToExpiry = $certDaysForLog
                         dnsFailCount     = $state.DnsFailCount
+                        comment          = $script:sessionComment
                     }
                     $script:logWriter.WriteLine(($logEntry | ConvertTo-Json -Compress))
                 } else {
                     # DnsFailCount in coda, dopo le colonne storiche: aggiunta puramente additiva, non
                     # cambia posizione/significato delle colonne esistenti per chi gia' le legge per indice.
-                    $script:logWriter.WriteLine(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}' -f `
-                        (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $cycle, $state.Host, $state.ResolvedIp, $state.StatusText, `
-                        $(if ($null -ne $rttForLog) { $rttForLog } else { '' }), $state.ConsecutiveFails, $state.TotalSent, $state.TotalReceived, $state.TotalLost, $state.DnsFailCount))
+                    $script:logWriter.WriteLine(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}{11}' -f `
+                        (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $cycle, $state.Host, $state.ResolvedIp, (ConvertTo-SpingCsvField $state.StatusText), `
+                        $(if ($null -ne $rttForLog) { $rttForLog } else { '' }), $state.ConsecutiveFails, $state.TotalSent, $state.TotalReceived, $state.TotalLost, $state.DnsFailCount, `
+                        $(if ($script:logHasComment) { ',' + (ConvertTo-SpingCsvField $script:sessionComment) } else { '' })))
                 }
             }
 
-            if (-not $Summary -and $script:displayFilter -eq 'All') {
-                Write-SpingHostRow -State $state
-            }
         }
 
+        $script:firstCycleDone = $true
         Publish-SpingPendingTraceStarts
-
-        if (-not $Summary -and $script:displayFilter -ne 'All') {
-            Update-SpingCompactLayout
-        }
-
-        if ($Summary) {
-            # Controllo economico (due interi) ad ogni ciclo; ricostruisce la griglia solo se la larghezza
-            # e' davvero cambiata E sono passati almeno 500ms dall'ultima ricostruzione, cosi' trascinare
-            # il bordo della finestra non scatena una raffica di ridisegni in rapida sequenza.
-            $currentWinWidth = try { $Host.UI.RawUI.WindowSize.Width } catch { $script:lastSummaryWinWidth }
-            if ($currentWinWidth -ne $script:lastSummaryWinWidth) {
-                $debounceElapsed = (-not $script:lastSummaryResizeTime) -or (((Get-Date) - $script:lastSummaryResizeTime).TotalMilliseconds -ge 500)
-                if ($debounceElapsed) {
-                    Update-SpingSummaryGrid
-                    $script:lastSummaryWinWidth = $currentWinWidth
-                    $script:lastSummaryResizeTime = Get-Date
-                    $script:lastSummaryFilterHostNames = @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host })
-                    $script:lastSummaryFilterRedrawTime = Get-Date
-                }
-            }
-            # Ricostruisce la griglia anche quando cambia l'insieme di host che superano il filtro Up/Down
-            # (un host passa da su a giu' o viceversa), cosi' il tasto F si comporta come nella dashboard
-            # completa anche qui. Stesso debounce (ResumeThreshold cicli) gia' usato da Update-SpingCompactLayout,
-            # per non far sfarfallare la griglia su una rete che flappa in continuazione.
-            if ($script:displayFilter -ne 'All') {
-                $currentFilteredNames = @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host })
-                $filterSetChanged = $currentFilteredNames.Count -ne $script:lastSummaryFilterHostNames.Count
-                if (-not $filterSetChanged) {
-                    for ($fi = 0; $fi -lt $currentFilteredNames.Count; $fi++) {
-                        if ($currentFilteredNames[$fi] -ne $script:lastSummaryFilterHostNames[$fi]) { $filterSetChanged = $true; break }
-                    }
-                }
-                $filterDebounceMs = [Math]::Max(1000, $ResumeThreshold * $IntervalMillis)
-                $filterDebounceElapsed = (-not $script:lastSummaryFilterRedrawTime) -or (((Get-Date) - $script:lastSummaryFilterRedrawTime).TotalMilliseconds -ge $filterDebounceMs)
-                if ($filterSetChanged -and $filterDebounceElapsed) {
-                    Update-SpingSummaryGrid
-                    $script:lastSummaryFilterHostNames = $currentFilteredNames
-                    $script:lastSummaryFilterRedrawTime = Get-Date
-                }
-            }
-            foreach ($gridRow in $script:gridRows) { Write-SpingSummaryGridRow -GridRow $gridRow }
-        }
+        Update-SpingViewData -Force:($cycle -eq 1)
 
         # Wait for the interval in small chunks so Q / Ctrl+C are picked up immediately.
         $elapsed = 0
         while ($elapsed -lt $IntervalMillis -and -not $stopRequested -and $cycle -lt $Count) {
-            if ([console]::KeyAvailable) {
+            Update-SpingWindowSize
+            Update-SpingResumeAlert
+            # Durante la scrittura del commento si leggono tutti i tasti in coda, non uno per giro: cosi' il testo
+            # digitato mentre si aspettavano le risposte al ping (o incollato) compare tutto insieme.
+            while ($script:commentEditing -and -not $stopRequested -and [console]::KeyAvailable) {
+                $key = [console]::ReadKey($true)
+                if (($key.Modifiers -band [System.ConsoleModifiers]::Control) -and $key.Key -eq [System.ConsoleKey]::C) { $stopRequested = $true }
+                else { Edit-SpingComment -Key $key; Write-SpingCommentLine }
+            }
+            if (-not $stopRequested -and [console]::KeyAvailable) {
                 $key = [console]::ReadKey($true)
                 $isCtrlC = ($key.Modifiers -band [System.ConsoleModifiers]::Control) -and ($key.Key -eq [System.ConsoleKey]::C)
                 if ($key.Key -eq [System.ConsoleKey]::Q -or $isCtrlC) {
                     $stopRequested = $true
+                } elseif ($key.Key -eq [System.ConsoleKey]::C) {
+                    # Si parte dal commento attuale, cosi' si puo' correggere senza riscriverlo.
+                    $script:commentBuffer = $script:sessionComment
+                    $script:commentEditing = $true
+                    Write-SpingCommentLine
                 } elseif ($key.Key -eq [System.ConsoleKey]::A) {
                     $script:alertsEnabled = -not $script:alertsEnabled
+                    if (-not $script:alertsEnabled) { Stop-SpingResumeAlert }
                     $alertColor = if ($script:alertsEnabled) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Red }
                     $alertText  = if ($script:alertsEnabled) { $script:S.AlertsOn } else { $script:S.AlertsOff }
                     Write-DashboardLine -Row $script:alertsRow -Text $alertText -Color $alertColor
@@ -2486,27 +2684,16 @@ try {
                         'DownOnly' { 'All' }
                         default    { 'All' }
                     }
-                    if ($Summary) {
-                        # Ricostruzione immediata della griglia -Summary (non si aspetta il debounce del
-                        # controllo per-ciclo: una pressione esplicita del tasto deve rispondere subito).
-                        Update-SpingSummaryGrid
-                        $script:lastSummaryFilterHostNames = @((Get-SpingFilteredHostStates) | ForEach-Object { $_.Host })
-                        $script:lastSummaryFilterRedrawTime = Get-Date
-                    } elseif ($script:displayFilter -eq 'All') {
-                        # Torna alla disposizione originale: libera tutto lo spazio riservato (potrebbe
-                        # contenere righe della vista compatta) e ripristina ogni host alla sua posizione
-                        # assegnata all'avvio.
-                        for ($r = 0; $r -lt $hostStates.Count; $r++) { Write-DashboardLine -Row ($dashboardTop + $r) -Text '' }
-                        foreach ($fState in $hostStates) {
-                            $fState.Row = $fState.OriginalRow
-                            Write-SpingHostRow -State $fState
-                        }
-                        $script:lastCompactHostNames = @()
-                        $script:lastCompactRedrawTime = $null
-                    } else {
-                        Update-SpingCompactLayout -ForceRedraw
-                    }
+                    Write-SpingFilterLine
+                    # Una pressione esplicita del tasto ridisegna subito, dalla prima pagina, senza aspettare il debounce.
+                    $script:viewStates = @(Get-SpingFilteredHostStates)
+                    $script:viewRedrawTime = Get-Date
+                    Update-SpingView -ResetPage
                     Update-SpingWindowTitle
+                } elseif ($key.Key -eq [System.ConsoleKey]::PageDown -or $key.Key -eq [System.ConsoleKey]::RightArrow) {
+                    Move-SpingPage -Delta 1
+                } elseif ($key.Key -eq [System.ConsoleKey]::PageUp -or $key.Key -eq [System.ConsoleKey]::LeftArrow) {
+                    Move-SpingPage -Delta (-1)
                 } elseif ($key.Key -eq [System.ConsoleKey]::R) {
                     foreach ($rState in $hostStates) {
                         $rState.TotalSent = 0
@@ -2518,13 +2705,7 @@ try {
                         $rState.PrevRtt = $null
                         $rState.TtlExpiredCount = 0
                     }
-                    if (-not $Summary) {
-                        if ($script:displayFilter -eq 'All') {
-                            foreach ($rState in $hostStates) { Write-SpingHostRow -State $rState }
-                        } else {
-                            Update-SpingCompactLayout -ForceRedraw
-                        }
-                    }
+                    Write-SpingPageRows
                 } elseif ($key.Key -eq [System.ConsoleKey]::L) {
                     $script:loggingEnabled = -not $script:loggingEnabled
                     if ($script:loggingEnabled) {
@@ -2569,18 +2750,7 @@ try {
                     }
                 } elseif ($key.Key -eq [System.ConsoleKey]::H) {
                     $script:helpVisible = -not $script:helpVisible
-                    $helpLines = Get-SpingHelpLines
-                    if ($script:helpVisible) {
-                        for ($i = 0; $i -lt $helpLines.Count; $i++) {
-                            Write-DashboardLine -Row ($script:helpAreaRow + $i) -Text $helpLines[$i] -Color ([System.ConsoleColor]::Cyan)
-                        }
-                        $script:helpLineCount = $helpLines.Count
-                    } else {
-                        for ($i = 0; $i -lt $script:helpLineCount; $i++) {
-                            Write-DashboardLine -Row ($script:helpAreaRow + $i) -Text ''
-                        }
-                        $script:helpLineCount = 0
-                    }
+                    Update-SpingView
                 }
             }
             $wait = [Math]::Min(50, $IntervalMillis - $elapsed)
@@ -2593,12 +2763,17 @@ finally {
     [console]::TreatControlCAsInput = $previousTreatCtrlC
     if ($script:logWriter) { $script:logWriter.Flush(); $script:logWriter.Close(); $script:logWriter.Dispose() }
     if ($script:HttpClient) { $script:HttpClient.Dispose() }
+    Stop-SpingResumeAlert
+    if ($script:resumeSynth) { try { $script:resumeSynth.Dispose() } catch { } }
 
     try {
-        $safeRow = $script:helpAreaRow + [Math]::Max($script:helpLineCount, 0) + 1
+        # Il riepilogo parte sotto l'ultima riga usata, mai oltre il fondo della finestra.
+        $safeRow = $script:helpAreaRow + $(if ($script:helpVisible) { @(Get-SpingHelpLines).Count } else { 0 })
+        $safeRow = [Math]::Min($safeRow, [console]::WindowHeight - 1)
         [console]::SetCursorPosition(0, $safeRow)
     } catch { }
     Write-Host "`n`n$($S.MonitoringEnded)" -ForegroundColor Cyan
+    if ($script:sessionComment) { Write-Host ($S.SessionComment -f $script:sessionComment) -ForegroundColor Yellow }
 
     # Riepilogo finale con le stesse colonne/larghezza/colori della dashboard, per coerenza visiva.
     $summaryColWidth = if ($hostColWidth) { $hostColWidth } else {

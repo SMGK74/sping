@@ -93,7 +93,7 @@ On first run, the script offers to add its folder to the Windows user PATH (requ
 .\Sping.ps1 -ShowSettings
 ```
 
-While monitoring, press `H` at any time to show/hide a panel listing every available command (`A` for alerts, `F` for the host filter, `R` to reset counters, `L` to toggle logging, `T` to toggle automatic trace-on-failure without restarting the session, `Q`/`Ctrl+C` to stop cleanly). A final summary is always printed, with no terminating errors.
+While monitoring, press `H` at any time to show/hide a panel listing every available command (`A` for alerts, `F` for the host filter, `PageUp`/`PageDown` or Left/Right arrows for pages, `C` for the session comment, `R` to reset counters, `L` to toggle logging, `T` to toggle automatic trace-on-failure without restarting the session, `Q`/`Ctrl+C` to stop cleanly). A final summary is always printed, with no terminating errors.
 
 ## Main parameters
 
@@ -113,6 +113,7 @@ While monitoring, press `H` at any time to show/hide a panel listing every avail
 | `-MacMonitor` | Reads each host's MAC address from Windows' own neighbor table (`Get-NetNeighbor`, already correctly populated by the ping itself), instead of forcing a fresh ARP resolution that on multi-adapter PCs (VMware, VPN) can pick the wrong interface. Adds MAC1..MACn columns to the dashboard: MAC1 is the first address seen (green), each later distinct one fills the next column (red), flagging a deviation (possible IP conflict, replaced device, or ARP spoofing). Only works for hosts on the same local network segment, so this is not useful for hosts reachable only over a WAN. Every change is still fully logged to a file under `SpingData\macchanges` |
 | `-MacHistoryDepth` | Only with `-MacMonitor`: how many MAC1..MACn columns to show in the dashboard, reserved once at startup (default 3), never added mid-session to avoid recomputing the layout while running |
 | `-ListName` | Name of a saved host list (can be combined with `ComputerName`). Press Tab after `-ListName` to cycle through saved lists (Ctrl+Space shows them all with host count and comment). The list name and comment are shown in yellow in the dashboard header |
+| `-Comment` | Optional session comment, shown in the header and the final summary and written to the logs. Can be edited live with the `C` key. It is not saved: for a list's comment use `-ListComment` |
 | `-Domain` | DNS suffix appended to every host |
 | `-Count` | Number of ping cycles (default: continuous) |
 | `-Protocol` | `Icmp` (default), `Http`, `Https`, or `Tcp`: with Http/Https each cycle sends a parallel web request, with Tcp a connection attempt to `-Port`, instead of an ICMP ping |
@@ -124,7 +125,7 @@ While monitoring, press `H` at any time to show/hide a panel listing every avail
 | `-TimeToLive` | TTL of ping packets (`-Protocol Icmp` only) |
 | `-TimeoutMillis` | Timeout in ms to wait for each reply |
 | `-IntervalMillis` | Pause in ms between cycles. With `-Protocol Http`/`Https`/`Tcp` a minimum of 3000 ms is enforced, even if you request a lower value, to avoid resembling a flood/DDoS against the monitored hosts |
-| `-ResumeThreshold` | Consecutive failures after which the row switches from orange to red, and below which the sound alert fires on recovery |
+| `-ResumeThreshold` | Consecutive failures after which the row switches from orange to red, and from which the alert fires on recovery. Hosts that recover almost together share one announcement, the others are queued; above 10 only their number is spoken |
 | `-Summary` | Compact grid instead of one row per host. Columns per row are always auto-computed from the current window width, also adapting live during the session on resize |
 | `-SoundFile` | WAV file played when a host recovers |
 | `-Log` / `-LogFile` | Enable logging (default or custom path). Can also be toggled live during monitoring with the `L` key, without restarting the session |
@@ -216,6 +217,10 @@ Milan;10.20.1.0/24;Milan HQ;
 - The optional `Offsets` column overrides `-Offsets` for that row only; `-Offsets` can be omitted if every row has it.
 - If no comment is given, the site's subnets are used as the list comment.
 - On any error (invalid subnet, offset outside the subnet, same subnet repeated for a site) the output file is not written and all errors are listed together.
+
+## Pages
+
+Only the hosts that fit in the window are shown; the others are on the following pages, in both the full view and `-Summary`. An always-visible row shows the page, the unreachable hosts and how many of them are off screen. Pages are recomputed when the window is enlarged.
 
 ## Console compatibility notes
 

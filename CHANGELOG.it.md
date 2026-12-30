@@ -4,6 +4,44 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.30.0]
+
+### Modificato
+- Annunci di ripristino in coda, con una sola voce: gli host che risalgono entro circa 3 secondi hanno un unico annuncio, quelli che risalgono mentre la voce parla vengono annunciati subito dopo. Oltre 10 host si dice solo quanti sono. Un host ricaduto prima dell'annuncio non viene annunciato. Il tasto `A` zittisce subito la voce e svuota la coda. Prima ogni host creava la propria voce e parlavano tutte insieme.
+
+## [2.29.0]
+
+### Aggiunto
+- Riga sempre visibile con il filtro attivo (tasto `F`): grigia per tutti, verde per solo attivi, rossa per solo inattivi.
+
+## [2.28.0]
+
+### Aggiunto
+- Il commento della sessione viene scritto nei log: ultima colonna `Comment` nel CSV, campo `comment` nel JSON. Continuando un CSV iniziato da una versione precedente si mantiene il vecchio formato, senza commento.
+
+### Corretto
+- CSV: uno stato contenente virgole spostava le colonne; ora viene racchiuso tra virgolette.
+
+## [2.27.0]
+
+### Aggiunto
+- Parametro `-Comment` e tasto `C`: commento facoltativo della sessione, mostrato nell'intestazione e nel riepilogo finale. Dal vivo: Invio salva, Esc annulla, testo vuoto rimuove. Il ping continua durante la scrittura.
+
+## [2.26.0]
+
+### Aggiunto
+- Pagine: si disegnano solo gli host che entrano nella finestra, gli altri si scorrono con PagSu/PagGiù o frecce sinistra/destra. Le pagine si ricalcolano quando la finestra cambia dimensione.
+- Riga di stato con pagina, host inattivi e quanti di questi sono fuori schermo. Sostituisce l'avviso sui troppi host.
+
+### Corretto
+- Con più host di quante righe ha la finestra, anche in `-Summary`, lo schermo scorreva e gli host si sovrascrivevano.
+- `-DisplayFilter DownOnly` con tutti gli host attivi lasciava le righe su "in attesa...".
+
+## [2.25.1]
+
+### Corretto
+- Righe a capo e disallineate nelle finestre sotto 61 colonne e dopo aver ristretto la finestra nella vista completa. A ogni ridimensionamento lo schermo viene ridisegnato per intero.
+
 ## [2.25.0]
 
 ### Aggiunto
