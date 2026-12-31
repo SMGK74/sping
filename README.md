@@ -159,6 +159,7 @@ The UI starts in Italian if the system is in Italian, otherwise in English (auto
 
 ## Jitter and certificate expiry
 
+- **TTL** (ICMP only, Windows only): the TTL of the last reply. It turns orange when it differs from the first one received from that host, usually a sign of a different route or a different device answering. The `R` key takes the current value as the new reference. It is also in the logs and in the final summary. Not to be confused with `TTLEXP`, which counts the packets whose TTL expired.
 - **JITTER(ms)**: a moving average of the variation between consecutive RTTs (same formula as RFC 3550/1889), shown in the dashboard and the final summary. Useful for spotting unstable links even when packet loss is low.
 - **Certificate expiry** (`-Protocol Https`): at startup, once per host (not every cycle, to avoid adding load beyond the monitoring itself), the TLS certificate's expiry date is read. The CERT(d) column shows the remaining days (negative if already expired), with a `!` when it falls within `-CertWarningDays` days (default 30).
 

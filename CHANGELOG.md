@@ -4,6 +4,31 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.33.0]
+
+### Changed
+- Final summary: added the `TTL` column (last one received, in orange when it differs from the reference) and columns in the same order and widths as the dashboard. Jitter is no longer at the end.
+
+## [2.32.0]
+
+### Added
+- The TTL is highlighted in orange when it differs from the first one received from that host, and STATUS shows the reference value (`[TTL was 57]`). It returns to normal if the TTL goes back to the reference; the `R` key takes the current value as the reference. The status in the logs is unchanged: the TTL already has its own column.
+
+## [2.31.0]
+
+### Added
+- `TTL` column in the dashboard: the TTL of the last reply received. A change usually means a different route or a different device answering. Also in the logs: last `Ttl` column in the CSV, `ttl` field in the JSON. ICMP only and Windows only, because on Linux/macOS .NET does not return the received TTL. When continuing a CSV started by an earlier version, the old format is kept.
+
+## [2.30.2]
+
+### Fixed
+- HTTP/HTTPS/TCP: every host showed the response time of the slowest one in the cycle. Each host is now timed when its own request completes.
+
+## [2.30.1]
+
+### Fixed
+- ICMP: a host that did not reply was recorded with RTT 0, on screen and in the logs, which also skewed the jitter. The RTT is now left empty (`-` on screen). Logs written by earlier versions still contain the zeros: for averages, use only the rows with status `Success`.
+
 ## [2.30.0]
 
 ### Changed
