@@ -159,6 +159,7 @@ L'interfaccia parte in italiano se il sistema è in italiano, altrimenti in ingl
 
 ## Jitter e scadenza certificato
 
+- **TTL** (solo ICMP, solo su Windows): il TTL dell'ultima risposta. Diventa arancione quando è diverso dal primo ricevuto da quell'host, segno di solito di un percorso diverso o di un altro dispositivo che risponde. Il tasto `R` prende il valore attuale come nuovo riferimento. È anche nei log e nel riepilogo finale. Da non confondere con `TTLEXP`, che conta i pacchetti con TTL scaduto.
 - **JITTER(ms)**: media mobile della variazione tra RTT consecutivi (stessa formula di RFC 3550/1889), visibile in dashboard e nel riepilogo finale. Utile per individuare collegamenti instabili anche quando la perdita pacchetti è bassa.
 - **Scadenza certificato** (`-Protocol Https`): all'avvio, una sola volta per host (non ad ogni ciclo, per non aggiungere carico oltre al monitoraggio stesso), viene letta la data di scadenza del certificato TLS. La colonna CERT(gg) mostra i giorni rimanenti (negativo se già scaduto), con un `!` quando rientra entro `-CertWarningDays` giorni (default 30).
 
