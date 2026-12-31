@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.31.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.32.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -142,6 +142,8 @@
     TTL for each ping packet sent. Only relevant with -Protocol Icmp. Not to be confused with the dashboard's
     TTL column, which is the TTL of the last reply received (a change usually means a different route or a
     different device answering; shown and logged on Windows only), nor with TTLEXP, which counts the "TTL expired" errors.
+    The first TTL received from a host is its reference: while the current one differs, the value is shown in
+    orange and STATUS tells the reference. The R key takes the current TTL as the new reference.
 
 .PARAMETER TimeoutMillis
     Timeout in milliseconds to wait for each reply.
@@ -387,7 +389,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.31.0'
+$script:ScriptVersion = '2.32.0'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -563,6 +565,7 @@ $script:BuiltInStrings = @{
         ColLossPct            = "LOSS%"
         ColTtlExp             = "TTLEXP"
         ColTtl                = "TTL"
+        TtlChangedSuffix      = "[TTL was {0}]"
         Waiting               = "waiting..."
         MonitoringEnded       = "Monitoring ended."
         LogSavedTo            = "Log saved to: {0}"
@@ -584,7 +587,7 @@ $script:BuiltInStrings = @{
         HelpFilter            = "  F           Cycle which hosts are shown (All / Up only / Down only)"
         HelpComment           = "  C           Write or edit the session comment"
         HelpPage              = "  PgUp/PgDn   Previous/next page of hosts (also Left/Right arrow)"
-        HelpReset             = "  R           Reset accumulated counters (sent, received, lost, jitter)"
+        HelpReset             = "  R           Reset accumulated counters (sent, received, lost, jitter) and the TTL reference"
         HelpHelp              = "  H           Show/hide this help"
         HelpLog               = "  L           Toggle logging on or off (does not restart the session)"
         HelpTrace             = "  T           Toggle automatic traceroute-on-failure (only with 10 hosts or fewer)"
@@ -667,6 +670,7 @@ $script:BuiltInStrings = @{
         ColLossPct            = "LOSS%"
         ColTtlExp             = "TTLEXP"
         ColTtl                = "TTL"
+        TtlChangedSuffix      = "[TTL era {0}]"
         Waiting               = "in attesa..."
         MonitoringEnded       = "Monitoraggio terminato."
         LogSavedTo            = "Log salvato in: {0}"
@@ -688,7 +692,7 @@ $script:BuiltInStrings = @{
         HelpFilter            = "  F           Cambia il filtro host mostrati (Tutti / Solo attivi / Solo inattivi)"
         HelpComment           = "  C           Scrivi o modifica il commento della sessione"
         HelpPage              = "  Pag Su/Giu  Pagina di host precedente/successiva (anche frecce sinistra/destra)"
-        HelpReset             = "  R           Azzera i contatori accumulati (inviati, ricevuti, persi, jitter)"
+        HelpReset             = "  R           Azzera i contatori accumulati (inviati, ricevuti, persi, jitter) e il TTL di riferimento"
         HelpHelp              = "  H           Mostra/nascondi questa guida"
         HelpLog               = "  L           Attiva/disattiva la scrittura del log (senza riavviare la sessione)"
         HelpTrace             = "  T           Attiva/disattiva la traccia automatica sui fallimenti (solo con 10 host o meno)"
@@ -1832,6 +1836,7 @@ $hostStates = foreach ($h in $targets) {
         StatusText       = $S.Waiting
         LastRtt          = $null
         ReplyTtl         = $null
+        TtlReference     = $null
         Success          = $false
         PingObj          = $null
         Task             = $null
@@ -2135,6 +2140,11 @@ function Write-DashboardLine {
     }
 }
 
+function Test-SpingTtlChanged {
+    param($State)
+    return ($null -ne $State.ReplyTtl -and $null -ne $State.TtlReference -and $State.ReplyTtl -ne $State.TtlReference)
+}
+
 function Write-SpingHostRow {
     param($State)
     # La riga ($State.Row) e' assegnata da Update-SpingView. Un host che esce dal filtro viene svuotato subito;
@@ -2164,25 +2174,38 @@ function Write-SpingHostRow {
     }
     $line = $rowFormat -f $rowArgs
     $statusColor = Get-StatusColor $State
-    if (-not $showMacColumns) {
+    $statusText = Get-SpingDisplayStatus $State
+    $ttlChanged = Test-SpingTtlChanged $State
+    # Solo a schermo: nei log lo stato resta "Success" (il TTL ha gia' la sua colonna), per non rompere filtri e medie.
+    if ($ttlChanged) { $statusText += ' ' + ($S.TtlChangedSuffix -f $State.TtlReference) }
+    if (-not $showMacColumns -and -not $ttlChanged) {
         # STATO va in coda, senza larghezza fissa: puo' essere lungo quanto serve (es. "DestinationHostUnreachable"
         # o con marcatori tipo "[MAC CAMBIATO]" aggiunti) senza spingere le altre colonne fuori allineamento,
         # dato che non c'e' nulla dopo - il taglio, se serve, lo fa gia' Format-DashboardRow sull'intera riga.
-        Write-DashboardLine -Row $State.Row -Text "$line  $(Get-SpingDisplayStatus $State)" -Color $statusColor
+        Write-DashboardLine -Row $State.Row -Text "$line  $statusText" -Color $statusColor
         return
     }
-    # Con le colonne MAC servono colori diversi nella stessa riga (verde per il primo indirizzo visto, rosso
+    # Con le colonne MAC (o il TTL cambiato, in arancione) servono colori diversi nella stessa riga (verde per il primo indirizzo visto, rosso
     # per ogni deviazione successiva): riusa Write-DashboardSegments, gia' pensata per esattamente questo.
     $segments = New-Object System.Collections.Generic.List[object]
-    $segments.Add(@{ Text = $line; Color = $statusColor })
-    $segments.Add(@{ Text = '  '; Color = [console]::ForegroundColor })
-    for ($i = 0; $i -lt $MacHistoryDepth; $i++) {
+    if ($ttlChanged) {
+        # Spezza la riga intorno alla cella del TTL (larga 5, subito dopo host, IP e RTT: vedi $rowFormat).
+        $ttlStart = ("{0,-$hostColWidth}{1,-15}{2,7}" -f $State.Host, (Get-SpingDisplayIp $State), $rttDisplay).Length
+        $segments.Add(@{ Text = $line.Substring(0, $ttlStart); Color = $statusColor })
+        $segments.Add(@{ Text = $line.Substring($ttlStart, 5); Color = [System.ConsoleColor]::DarkYellow })
+        $segments.Add(@{ Text = $line.Substring($ttlStart + 5); Color = $statusColor })
+    } else {
+        $segments.Add(@{ Text = $line; Color = $statusColor })
+    }
+    $macCells = if ($showMacColumns) { $MacHistoryDepth } else { 0 }
+    if ($macCells -gt 0) { $segments.Add(@{ Text = '  '; Color = [console]::ForegroundColor }) }
+    for ($i = 0; $i -lt $macCells; $i++) {
         $cellText = if ($null -ne $State.MacHistory -and $i -lt $State.MacHistory.Count) { $State.MacHistory[$i] } else { '-' }
         $cellColor = if ($i -eq 0) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Red }
         if ($cellText -eq '-') { $cellColor = [console]::ForegroundColor }
         $segments.Add(@{ Text = ("{0,-$macColWidth}" -f $cellText); Color = $cellColor })
     }
-    $segments.Add(@{ Text = "  $(Get-SpingDisplayStatus $State)"; Color = $statusColor })
+    $segments.Add(@{ Text = "  $statusText"; Color = $statusColor })
     Write-DashboardSegments -Row $State.Row -Segments $segments
 }
 
@@ -2622,6 +2645,10 @@ try {
             }
             $state.PrevRtt = $state.LastRtt
 
+            # Il primo TTL ricevuto e' il riferimento dell'host (vedi Test-SpingTtlChanged). Si confronta con questo e
+            # non col ciclo precedente, cosi' il cambio resta evidenziato finche' la situazione e' diversa.
+            if ($null -eq $state.TtlReference) { $state.TtlReference = $state.ReplyTtl }
+
             if ($state.PathChangedThisCycle) {
                 $state.StatusText += " $($S.PathChangedSuffix)"
             }
@@ -2747,6 +2774,7 @@ try {
                         $rState.DnsFailCount = 0
                         $rState.Jitter = $null
                         $rState.PrevRtt = $null
+                        $rState.TtlReference = $rState.ReplyTtl   # il TTL attuale diventa il nuovo riferimento
                         $rState.TtlExpiredCount = 0
                     }
                     Write-SpingPageRows

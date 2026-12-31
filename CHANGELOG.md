@@ -4,6 +4,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.32.0]
+
+### Added
+- The TTL is highlighted in orange when it differs from the first one received from that host, and STATUS shows the reference value (`[TTL was 57]`). It returns to normal if the TTL goes back to the reference; the `R` key takes the current value as the reference. The status in the logs is unchanged: the TTL already has its own column.
+
 ## [2.31.0]
 
 ### Added

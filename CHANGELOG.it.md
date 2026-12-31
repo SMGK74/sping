@@ -4,6 +4,11 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.32.0]
+
+### Aggiunto
+- Il TTL viene evidenziato in arancione quando è diverso dal primo ricevuto da quell'host, e STATO riporta il valore di riferimento (`[TTL era 57]`). Torna normale se il TTL torna al riferimento; il tasto `R` prende come riferimento il valore attuale. Nei log lo stato non cambia: il TTL ha già la sua colonna.
+
 ## [2.31.0]
 
 ### Aggiunto
