@@ -4,6 +4,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.30.1]
+
+### Fixed
+- ICMP: a host that did not reply was recorded with RTT 0, on screen and in the logs, which also skewed the jitter. The RTT is now left empty (`-` on screen). Logs written by earlier versions still contain the zeros: for averages, use only the rows with status `Success`.
+
 ## [2.30.0]
 
 ### Changed

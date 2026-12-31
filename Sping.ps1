@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.30.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.30.1 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -385,7 +385,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.30.0'
+$script:ScriptVersion = '2.30.1'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -1272,7 +1272,9 @@ function Start-IcmpCycle {
             $reply = $state.Task.GetAwaiter().GetResult()
             $state.Success    = ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success)
             $state.StatusText = $reply.Status.ToString()
-            $state.LastRtt     = $reply.RoundtripTime
+            # Senza risposta .NET restituisce RoundtripTime = 0, che non e' un tempo misurato: va lasciato vuoto,
+            # altrimenti un host muto sembra velocissimo a schermo e nei log, e falsa il jitter.
+            $state.LastRtt     = if ($state.Success) { $reply.RoundtripTime } else { $null }
         } catch {
             $state.Success    = $false
             $inner = $_.Exception.InnerException

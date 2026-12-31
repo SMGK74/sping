@@ -4,6 +4,11 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.30.1]
+
+### Corretto
+- ICMP: un host che non risponde veniva registrato con RTT 0, a schermo e nei log, falsando anche il jitter. Ora l'RTT resta vuoto (`-` a schermo). I log scritti dalle versioni precedenti contengono ancora gli zeri: per le medie considera solo le righe con stato `Success`.
+
 ## [2.30.0]
 
 ### Modificato
