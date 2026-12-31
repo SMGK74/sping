@@ -4,6 +4,11 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.30.2]
+
+### Corretto
+- HTTP/HTTPS/TCP: ogni host mostrava il tempo di risposta del più lento del ciclo. Ora il tempo di ciascuno viene misurato quando la sua richiesta finisce.
+
 ## [2.30.1]
 
 ### Corretto

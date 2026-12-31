@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.30.1 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.30.2 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -385,7 +385,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.30.1'
+$script:ScriptVersion = '2.30.2'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -1149,6 +1149,24 @@ if (-not $LogFile) {
 # per essere ricreato ad ogni richiesta: farlo esaurirebbe le socket disponibili nel tempo).
 $script:HttpClient = $null
 if ($Protocol -ne 'Icmp') {
+    # Ferma il cronometro di ogni host nell'istante in cui la SUA richiesta finisce. Prima i cronometri venivano
+    # fermati dopo l'attesa di tutti, quindi ogni host mostrava il tempo del piu' lento. Serve una classe compilata:
+    # uno scriptblock non puo' girare sui thread di I/O di .NET, privi di Runspace (vedi SpingCertBypass sotto).
+    if (-not ('SpingTimer' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Diagnostics;
+using System.Threading.Tasks;
+
+public static class SpingTimer
+{
+    public static async Task StopWhenDone(Task task, Stopwatch watch)
+    {
+        try { await task.ConfigureAwait(false); } catch { }
+        watch.Stop();
+    }
+}
+'@ -ErrorAction Stop
+    }
     Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
     $handler = New-Object System.Net.Http.HttpClientHandler
     if ($CertIgnoreErrors) {
@@ -1297,6 +1315,7 @@ function Start-HttpCycle {
             $uri = "${scheme}://$($state.Host)"
             $state.Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
             $state.Task = $script:HttpClient.GetAsync($uri, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+            $state.TimerTask = [SpingTimer]::StopWhenDone($state.Task, $state.Stopwatch)
             $state.SyncErr = $null
         } catch {
             $state.Task    = $null
@@ -1338,7 +1357,7 @@ function Start-HttpCycle {
         }
         try {
             $resp = $state.Task.GetAwaiter().GetResult()
-            $state.Stopwatch.Stop()
+            $state.TimerTask.Wait(100) | Out-Null   # il cronometro si e' fermato alla risposta: qui si legge soltanto
             $code = [int]$resp.StatusCode
             $state.Success    = ($code -ge 200 -and $code -lt 400)
             $state.StatusText = "$code $($resp.ReasonPhrase)"
@@ -1370,6 +1389,7 @@ function Start-TcpCycle {
             $state.TcpClientObj = $client
             $state.Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
             $state.ConnectTask = $client.ConnectAsync($state.Host, $Port)
+            $state.TimerTask = [SpingTimer]::StopWhenDone($state.ConnectTask, $state.Stopwatch)
             $delayTask = [System.Threading.Tasks.Task]::Delay($TimeoutMs)
             $state.Task = [System.Threading.Tasks.Task]::WhenAny($state.ConnectTask, $delayTask)
             $state.SyncErr = $null
@@ -1413,7 +1433,7 @@ function Start-TcpCycle {
         }
         $connectTask = $state.ConnectTask
         if ($connectTask.IsCompleted -and -not $connectTask.IsFaulted -and -not $connectTask.IsCanceled) {
-            $state.Stopwatch.Stop()
+            $state.TimerTask.Wait(100) | Out-Null   # come sopra: fermato alla connessione, qui si legge soltanto
             $state.Success    = $true
             $state.StatusText = $script:S.TcpOpen -f $Port
             $state.LastRtt     = $state.Stopwatch.ElapsedMilliseconds
@@ -1809,6 +1829,7 @@ $hostStates = foreach ($h in $targets) {
         SyncErr          = $null
         DnsTask          = $null
         Stopwatch        = $null
+        TimerTask        = $null
         Jitter           = $null
         PrevRtt          = $null
         CertExpiry       = $null

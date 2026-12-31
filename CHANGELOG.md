@@ -4,6 +4,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.30.2]
+
+### Fixed
+- HTTP/HTTPS/TCP: every host showed the response time of the slowest one in the cycle. Each host is now timed when its own request completes.
+
 ## [2.30.1]
 
 ### Fixed
