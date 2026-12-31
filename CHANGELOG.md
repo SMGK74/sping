@@ -4,6 +4,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.33.0]
+
+### Changed
+- Final summary: added the `TTL` column (last one received, in orange when it differs from the reference) and columns in the same order and widths as the dashboard. Jitter is no longer at the end.
+
 ## [2.32.0]
 
 ### Added

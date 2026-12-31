@@ -4,6 +4,11 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.33.0]
+
+### Modificato
+- Riepilogo finale: aggiunta la colonna `TTL` (ultimo ricevuto, in arancione se diverso dal riferimento) e colonne nello stesso ordine e con le stesse larghezze della dashboard. Il jitter non è più in fondo.
+
 ## [2.32.0]
 
 ### Aggiunto

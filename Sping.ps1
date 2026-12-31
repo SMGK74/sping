@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.32.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.33.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -389,7 +389,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.32.0'
+$script:ScriptVersion = '2.33.0'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -1837,6 +1837,7 @@ $hostStates = foreach ($h in $targets) {
         LastRtt          = $null
         ReplyTtl         = $null
         TtlReference     = $null
+        LastTtl          = $null
         Success          = $false
         PingObj          = $null
         Task             = $null
@@ -2648,6 +2649,8 @@ try {
             # Il primo TTL ricevuto e' il riferimento dell'host (vedi Test-SpingTtlChanged). Si confronta con questo e
             # non col ciclo precedente, cosi' il cambio resta evidenziato finche' la situazione e' diversa.
             if ($null -eq $state.TtlReference) { $state.TtlReference = $state.ReplyTtl }
+            # Ultimo TTL ricevuto, conservato anche se poi l'host cade: serve al riepilogo finale.
+            if ($null -ne $state.ReplyTtl) { $state.LastTtl = $state.ReplyTtl }
 
             if ($state.PathChangedThisCycle) {
                 $state.StatusText += " $($S.PathChangedSuffix)"
@@ -2851,12 +2854,12 @@ finally {
     $summaryColWidth = if ($hostColWidth) { $hostColWidth } else {
         [Math]::Max(12, (($hostStates | ForEach-Object { $_.Host.Length } | Measure-Object -Maximum).Maximum) + 2)
     }
-    $summaryFormat = if ($showCertColumn) {
-        "{0,-$summaryColWidth}{1,-15}{2,9}{3,9}{4,7}{5,7}{6,7}{7,11}{8,9}"
-    } else {
-        "{0,-$summaryColWidth}{1,-15}{2,9}{3,9}{4,7}{5,7}{6,7}{7,11}"
-    }
-    $summaryHeaderArgs = @($S.ColHost, $S.ColIp, $S.ColSent, $S.ColReceived, $S.ColLost, $S.ColLossPct, $S.ColTtlExp, $S.ColJitter)
+    # Stesso ordine e stesse larghezze della dashboard, senza RTT (l'ultimo valore da solo direbbe poco).
+    $summaryFormat = "{0,-$summaryColWidth}{1,-15}" + $(if ($showTtlColumn) { '{2,5}{3,11}{4,9}{5,10}{6,7}{7,6}{8,7}' } else { '{2,11}{3,9}{4,10}{5,7}{6,6}{7,7}' })
+    if ($showCertColumn) { $summaryFormat += '{8,9}' }   # CERT c'e' solo con HTTPS, TTL solo con ICMP: mai insieme
+    $summaryHeaderArgs = @($S.ColHost, $S.ColIp)
+    if ($showTtlColumn) { $summaryHeaderArgs += $S.ColTtl }
+    $summaryHeaderArgs += @($S.ColJitter, $S.ColSent, $S.ColReceived, $S.ColLost, $S.ColLossPct, $S.ColTtlExp)
     if ($showCertColumn) { $summaryHeaderArgs += $S.ColCertExp }
     $macColFormat = ((0..($MacHistoryDepth - 1) | ForEach-Object { "{$_,-$macColWidth}" }) -join '')
     $summaryHeaderLine = $summaryFormat -f $summaryHeaderArgs
@@ -2868,7 +2871,9 @@ finally {
     foreach ($state in $hostStates) {
         $lossPct = if ($state.TotalSent -gt 0) { [math]::Round(($state.TotalLost / $state.TotalSent) * 100, 1) } else { 0 }
         $jitterDisplay = if ($null -ne $state.Jitter) { [math]::Round($state.Jitter, 1) } else { '-' }
-        $summaryLineArgs = @($state.Host, (Get-SpingDisplayIp $state), $state.TotalSent, $state.TotalReceived, $state.TotalLost, $lossPct, $state.TtlExpiredCount, $jitterDisplay)
+        $summaryLineArgs = @($state.Host, (Get-SpingDisplayIp $state))
+        if ($showTtlColumn) { $summaryLineArgs += $(if ($null -ne $state.LastTtl) { $state.LastTtl } else { '-' }) }
+        $summaryLineArgs += @($jitterDisplay, $state.TotalSent, $state.TotalReceived, $state.TotalLost, $lossPct, $state.TtlExpiredCount)
         if ($showCertColumn) {
             $certDisplay = '-'
             if ($state.CertExpiry) {
@@ -2884,7 +2889,16 @@ finally {
             })
             $line += '  ' + ($macColFormat -f $macLineArgs)
         }
-        Write-Host $line -ForegroundColor (Get-StatusColor $state)
+        $lineColor = Get-StatusColor $state
+        if ($showTtlColumn -and $null -ne $state.LastTtl -and $state.LastTtl -ne $state.TtlReference) {
+            # TTL diverso dal riferimento: in arancione anche qui, col valore di partenza in fondo alla riga.
+            $ttlStart = ("{0,-$summaryColWidth}{1,-15}" -f $state.Host, (Get-SpingDisplayIp $state)).Length
+            Write-Host $line.Substring(0, $ttlStart) -ForegroundColor $lineColor -NoNewline
+            Write-Host $line.Substring($ttlStart, 5) -ForegroundColor DarkYellow -NoNewline
+            Write-Host ($line.Substring($ttlStart + 5) + '  ' + ($S.TtlChangedSuffix -f $state.TtlReference)) -ForegroundColor $lineColor
+        } else {
+            Write-Host $line -ForegroundColor $lineColor
+        }
     }
 
     if ($script:loggingEnabled) { Write-Host ($S.LogSavedTo -f $LogFile) }
