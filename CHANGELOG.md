@@ -4,6 +4,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.31.0]
+
+### Added
+- `TTL` column in the dashboard: the TTL of the last reply received. A change usually means a different route or a different device answering. Also in the logs: last `Ttl` column in the CSV, `ttl` field in the JSON. ICMP only and Windows only, because on Linux/macOS .NET does not return the received TTL. When continuing a CSV started by an earlier version, the old format is kept.
+
 ## [2.30.2]
 
 ### Fixed

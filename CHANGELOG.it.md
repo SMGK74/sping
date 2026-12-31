@@ -4,6 +4,11 @@
 
 Tutte le modifiche rilevanti al progetto sono documentate in questo file.
 
+## [2.31.0]
+
+### Aggiunto
+- Colonna `TTL` nella dashboard: il TTL dell'ultima risposta ricevuta. Un cambio indica di solito un percorso diverso o un altro dispositivo che risponde. Anche nei log: ultima colonna `Ttl` nel CSV, campo `ttl` nel JSON. Solo con ICMP e solo su Windows, perché su Linux/macOS .NET non restituisce il TTL ricevuto. Continuando un CSV iniziato da una versione precedente si mantiene il vecchio formato.
+
 ## [2.30.2]
 
 ### Corretto

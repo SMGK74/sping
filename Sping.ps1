@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sping v2.30.2 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
+    Sping v2.31.0 - Advanced multi-host ping monitor (PowerShell rewrite of the original Sping.vbs).
 
 .DESCRIPTION
     Pings one or more hosts IN PARALLEL every cycle, showing a live dashboard in the console
@@ -101,7 +101,7 @@
     Optional free text describing what this session is monitoring, shown in yellow in the dashboard header
     (like a saved list's comment) and in the final summary. It can be added, changed or removed at any time
     during monitoring with the C key (Enter saves, Esc cancels, empty text removes it). It is also written
-    to the log, on every row, as it was at that moment (last CSV column, or "comment" in Json). It belongs
+    to the log, on every row, as it was at that moment (Comment column in Csv, or "comment" in Json). It belongs
     to this session only: it is never saved as a setting. To store a comment with a list, use -ListComment instead.
 
 .PARAMETER Domain
@@ -139,7 +139,9 @@
     with the same keys to customize or add a language.
 
 .PARAMETER TimeToLive
-    TTL for each ping packet. Only relevant with -Protocol Icmp.
+    TTL for each ping packet sent. Only relevant with -Protocol Icmp. Not to be confused with the dashboard's
+    TTL column, which is the TTL of the last reply received (a change usually means a different route or a
+    different device answering; shown and logged on Windows only), nor with TTLEXP, which counts the "TTL expired" errors.
 
 .PARAMETER TimeoutMillis
     Timeout in milliseconds to wait for each reply.
@@ -385,7 +387,7 @@ if ($Help -or $PSBoundParameters.Count -eq 0) {
     return
 }
 
-$script:ScriptVersion = '2.30.2'
+$script:ScriptVersion = '2.31.0'
 Write-Host "Sping v$ScriptVersion" -ForegroundColor DarkCyan
 
 #region Paths & config -------------------------------------------------------
@@ -560,6 +562,7 @@ $script:BuiltInStrings = @{
         ColLost               = "LOST"
         ColLossPct            = "LOSS%"
         ColTtlExp             = "TTLEXP"
+        ColTtl                = "TTL"
         Waiting               = "waiting..."
         MonitoringEnded       = "Monitoring ended."
         LogSavedTo            = "Log saved to: {0}"
@@ -663,6 +666,7 @@ $script:BuiltInStrings = @{
         ColLost               = "PERSI"
         ColLossPct            = "LOSS%"
         ColTtlExp             = "TTLEXP"
+        ColTtl                = "TTL"
         Waiting               = "in attesa..."
         MonitoringEnded       = "Monitoraggio terminato."
         LogSavedTo            = "Log salvato in: {0}"
@@ -1284,6 +1288,7 @@ function Start-IcmpCycle {
             $state.Success    = $false
             $state.StatusText = if ($state.SyncErr) { $state.SyncErr } else { $script:S.PingError }
             $state.LastRtt     = $null
+            $state.ReplyTtl    = $null
             continue
         }
         try {
@@ -1293,11 +1298,14 @@ function Start-IcmpCycle {
             # Senza risposta .NET restituisce RoundtripTime = 0, che non e' un tempo misurato: va lasciato vuoto,
             # altrimenti un host muto sembra velocissimo a schermo e nei log, e falsa il jitter.
             $state.LastRtt     = if ($state.Success) { $reply.RoundtripTime } else { $null }
+            # TTL della risposta. Options manca se il sistema non lo fornisce (es. IPv6): in quel caso resta vuoto.
+            $state.ReplyTtl    = if ($showTtlColumn -and $state.Success -and $reply.Options) { $reply.Options.Ttl } else { $null }
         } catch {
             $state.Success    = $false
             $inner = $_.Exception.InnerException
             $state.StatusText = if ($inner) { $inner.Message } else { $_.Exception.Message }
             $state.LastRtt     = $null
+            $state.ReplyTtl    = $null
         } finally {
             if ($state.PingObj) { $state.PingObj.Dispose() }
         }
@@ -1823,6 +1831,7 @@ $hostStates = foreach ($h in $targets) {
         TtlExpiredCount  = 0
         StatusText       = $S.Waiting
         LastRtt          = $null
+        ReplyTtl         = $null
         Success          = $false
         PingObj          = $null
         Task             = $null
@@ -1921,10 +1930,15 @@ $script:nextHeaderRow = 0
 $longestHost = ($hostStates | ForEach-Object { $_.Host.Length } | Measure-Object -Maximum).Maximum
 $hostColWidth = [Math]::Max(12, $longestHost + 2)
 $showCertColumn = ($Protocol -eq 'Https')
+# TTL della risposta: solo con ICMP e solo su Windows. Su Linux/macOS .NET restituisce il TTL INVIATO, non quello
+# ricevuto: meglio nessuna colonna che un valore sbagliato.
+$showTtlColumn = ($Protocol -eq 'Icmp' -and $env:OS -eq 'Windows_NT')
 $showMacColumns = [bool]$MacMonitor
 $macColWidth = 19
 $rowFormat = if ($showCertColumn) {
     "{0,-$hostColWidth}{1,-15}{2,7}{3,11}{4,9}{5,10}{6,7}{7,6}{8,7}{9,9}"
+} elseif ($showTtlColumn) {
+    "{0,-$hostColWidth}{1,-15}{2,7}{3,5}{4,11}{5,9}{6,10}{7,7}{8,6}{9,7}"
 } else {
     "{0,-$hostColWidth}{1,-15}{2,7}{3,11}{4,9}{5,10}{6,7}{7,6}{8,7}"
 }
@@ -2022,7 +2036,7 @@ if ($MacMonitor -and -not $Summary) {
 }
 
 if (-not $Summary) {
-    $script:neededWidth = $hostColWidth + $(if ($showCertColumn) { 97 } else { 88 }) + 2 + $(if ($showMacColumns) { ($macColWidth * $MacHistoryDepth) + 2 } else { 0 })
+    $script:neededWidth = $hostColWidth + $(if ($showCertColumn) { 97 } elseif ($showTtlColumn) { 93 } else { 88 }) + 2 + $(if ($showMacColumns) { ($macColWidth * $MacHistoryDepth) + 2 } else { 0 })
     # Riga sempre riservata (vuota se la finestra basta; prende il posto della riga vuota sopra il titolo):
     # cosi' l'avviso puo' comparire o sparire quando la finestra viene ridimensionata.
     $script:widthWarningRow = $script:nextHeaderRow
@@ -2074,7 +2088,9 @@ $script:pageStatusRow = $script:nextHeaderRow
 Write-SpingHeaderLine ''
 
 if (-not $Summary) {
-    $headerArgs = @($S.ColHost, $S.ColIp, $S.ColRtt, $S.ColJitter, $S.ColSent, $S.ColReceived, $S.ColLost, $S.ColLossPct, $S.ColTtlExp)
+    $headerArgs = @($S.ColHost, $S.ColIp, $S.ColRtt)
+    if ($showTtlColumn) { $headerArgs += $S.ColTtl }
+    $headerArgs += @($S.ColJitter, $S.ColSent, $S.ColReceived, $S.ColLost, $S.ColLossPct, $S.ColTtlExp)
     if ($showCertColumn) { $headerArgs += $S.ColCertExp }
     $macColFormat = ((0..($MacHistoryDepth - 1) | ForEach-Object { "{$_,-$macColWidth}" }) -join '')
     $headerLine = $rowFormat -f $headerArgs
@@ -2135,7 +2151,9 @@ function Write-SpingHostRow {
     $lossPct = if ($State.TotalSent -gt 0) { [math]::Round(($State.TotalLost / $State.TotalSent) * 100, 1) } else { 0 }
     $rttDisplay = if ($null -ne $State.LastRtt) { $State.LastRtt } else { '-' }
     $jitterDisplay = if ($null -ne $State.Jitter) { [math]::Round($State.Jitter, 1) } else { '-' }
-    $rowArgs = @($State.Host, (Get-SpingDisplayIp $State), $rttDisplay, $jitterDisplay, $State.TotalSent, $State.TotalReceived, $State.TotalLost, $lossPct, $State.TtlExpiredCount)
+    $rowArgs = @($State.Host, (Get-SpingDisplayIp $State), $rttDisplay)
+    if ($showTtlColumn) { $rowArgs += $(if ($null -ne $State.ReplyTtl) { $State.ReplyTtl } else { '-' }) }
+    $rowArgs += @($jitterDisplay, $State.TotalSent, $State.TotalReceived, $State.TotalLost, $lossPct, $State.TtlExpiredCount)
     if ($showCertColumn) {
         $certDisplay = '-'
         if ($State.CertExpiry) {
@@ -2461,18 +2479,19 @@ function Open-SpingLogWriter {
     $logDirForFile = Split-Path $LogFile -Parent
     if ($logDirForFile -and -not (Test-Path $logDirForFile)) { New-Item -ItemType Directory -Path $logDirForFile -Force | Out-Null }
     $fileIsNew = -not (Test-Path $LogFile)
-    # Un CSV iniziato da una versione precedente non ha la colonna Comment: si continua col suo formato, per non
+    # Un CSV iniziato da una versione precedente puo' non avere le colonne Comment e Ttl: si continua col suo formato, per non
     # scrivere righe con piu' colonne dell'intestazione.
     $script:logHasComment = $true
+    $script:logHasTtl = $true
     if (-not $fileIsNew -and $LogFormat -ne 'Json') {
         $firstLine = Get-Content -LiteralPath $LogFile -TotalCount 1 -ErrorAction SilentlyContinue
-        if ($firstLine) { $script:logHasComment = $firstLine -match ',Comment$' } else { $fileIsNew = $true }
+        if ($firstLine) { $script:logHasComment = $firstLine -match ',Comment(,|$)'; $script:logHasTtl = $firstLine -match ',Ttl(,|$)' } else { $fileIsNew = $true }
     }
     # Opened once per activation, not reopened every cycle. Append mode: se il logging viene disattivato e
     # poi riattivato con L nella stessa sessione, riprende sullo stesso file invece di crearne uno nuovo.
     $writer = New-Object System.IO.StreamWriter($LogFile, $true, [System.Text.Encoding]::UTF8)
     $writer.AutoFlush = $true
-    if ($fileIsNew -and $LogFormat -ne 'Json') { $writer.WriteLine('Timestamp,Cycle,Host,ResolvedIp,Status,RoundtripMs,ConsecutiveFails,TotalSent,TotalReceived,TotalLost,DnsFailCount,Comment') }
+    if ($fileIsNew -and $LogFormat -ne 'Json') { $writer.WriteLine('Timestamp,Cycle,Host,ResolvedIp,Status,RoundtripMs,ConsecutiveFails,TotalSent,TotalReceived,TotalLost,DnsFailCount,Comment,Ttl') }
     return $writer
 }
 
@@ -2646,6 +2665,7 @@ try {
                         status           = $state.StatusText
                         rttMs            = $rttForLog
                         jitterMs         = $jitterForLog
+                        ttl              = $state.ReplyTtl
                         consecutiveFails = $state.ConsecutiveFails
                         totalSent        = $state.TotalSent
                         totalReceived    = $state.TotalReceived
@@ -2658,10 +2678,11 @@ try {
                 } else {
                     # DnsFailCount in coda, dopo le colonne storiche: aggiunta puramente additiva, non
                     # cambia posizione/significato delle colonne esistenti per chi gia' le legge per indice.
-                    $script:logWriter.WriteLine(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}{11}' -f `
+                    $script:logWriter.WriteLine(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}{11}{12}' -f `
                         (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $cycle, $state.Host, $state.ResolvedIp, (ConvertTo-SpingCsvField $state.StatusText), `
                         $(if ($null -ne $rttForLog) { $rttForLog } else { '' }), $state.ConsecutiveFails, $state.TotalSent, $state.TotalReceived, $state.TotalLost, $state.DnsFailCount, `
-                        $(if ($script:logHasComment) { ',' + (ConvertTo-SpingCsvField $script:sessionComment) } else { '' })))
+                        $(if ($script:logHasComment) { ',' + (ConvertTo-SpingCsvField $script:sessionComment) } else { '' }), `
+                        $(if ($script:logHasTtl) { ",$($state.ReplyTtl)" } else { '' })))
                 }
             }
 
